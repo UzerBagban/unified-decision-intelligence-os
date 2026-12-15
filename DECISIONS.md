@@ -1,0 +1,63 @@
+# DECISIONS.md — Technical Decisions & Iteration Logs
+
+Architectural Decision Records (ADRs) and iteration log for **Unified Decision Intelligence OS**. Add a new entry whenever a significant architectural, data-model, ML, security, or tooling choice is made or revised.
+
+---
+
+## Decision Register
+
+### ADR-001: Modular-Monolith / Service-Oriented Split with Multi-Page SPA
+- **Date:** 2026-12-16
+- **Status:** Accepted (Baseline from `docs/architecture.md`)
+- **Context:** Earlier point tools split KPI anomalies, churn risk, and pricing guardrails into disconnected single-page apps, preventing cross-module root-cause tracing.
+- **Decision:** Build a unified 6-route React + TypeScript SPA (`/`, `/kpis`, `/churn`, `/pricing`, `/audit`, `/settings`) backed by a FastAPI API/Auth gateway, domain engines (`kpi_anomaly`, `churn_decision`, `pricing_guardrail`), background workers, and a cross-module event bus.
+- **Consequences:** Shared entities (`Account`, `SKU`, `KPI`), URL deep links (`?account_id=...`, `?anomaly_id=...`), and coordinated workflows without premature microservice sprawl.
+
+### ADR-002: Dual OLTP (PostgreSQL) + OLAP (ClickHouse / DuckDB) Storage Layer
+- **Date:** 2026-12-16
+- **Status:** Accepted (OLAP engine selection for local vs. prod open)
+- **Context:** Operational workflows (RBAC, pricing override approvals, immutable `audit_log`) require ACID transactions, while KPI baselines and dimensional Pareto drill-downs scan large time-series/event datasets.
+- **Decision:** Use PostgreSQL for transactional OLTP state (`users`, `rules`, `interventions`, `approval_queue`, append-only `audit_log`) and ClickHouse or DuckDB for OLAP time-series, usage events, and snapshots, fronted by repository interfaces and Redis caching for expensive SHAP/Pareto payloads.
+- **Consequences:** Requires clear data-ownership boundaries and a Liskov-substitutable OLAP repository abstraction so DuckDB (local/dev) and ClickHouse (production scale) remain interchangeable.
+
+### ADR-003: Cross-Module Event Bus & Human-in-the-Loop Approval Gate
+- **Date:** 2026-12-16
+- **Status:** Accepted (Baseline from `docs/PRD.md` & `docs/diagrams/workflow.excalidraw`)
+- **Context:** Pricing floor breaches impact gross margin and downstream account churn; overrides and CS interventions require governance.
+- **Decision:** Emit typed domain events (`guardrail.breached`, `anomaly.detected`, `churn.risk_spiked`) through an internal event bus / worker queue, routing high-impact overrides through an explicit approval state machine and recording 100% of decisions in an append-only `audit_log`.
+- **Consequences:** Event handlers must be idempotent and carry correlation IDs across modules.
+
+### ADR-004: Interpretable Churn Scoring with Locked-Firmographic Counterfactuals
+- **Date:** 2026-12-16
+- **Status:** Accepted (Baseline from `docs/PRD.md` & `docs/architecture.md`)
+- **Context:** CSMs need prioritized, actionable save recommendations rather than opaque risk scores.
+- **Decision:** Score churn via XGBoost / LogReg models stored as versioned `.joblib` artifacts, compute TreeSHAP driver attributions, rank accounts by Expected Save Value (`ARR × Churn Probability × Saveability`), and constrain counterfactual recourse so firmographic attributes remain immutable.
+- **Consequences:** Model artifacts must be version-pinned with evaluation metadata, and heavy SHAP/recourse computations must run asynchronously or be cached in Redis.
+
+### ADR-005: Engineering Governance Scaffold & 5-Role Delivery Pipeline
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Context:** Initializing repository governance before application code is written.
+- **Decision:** Establish `AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, and `references/` in the repo root enforcing the 5-role pipeline (`Design -> Architecture -> Development -> QA -> Deployment`), SOLID/OWASP/WCAG 2.1 AA gates, and scoped Skills/MCP audit rules.
+- **Consequences:** All upcoming backend, frontend, ML, and infra scaffolds must conform to these contracts and pass the defined automated gates.
+
+---
+
+## ADR Template
+
+```markdown
+### ADR-NNN: <Short Title>
+- **Date:** YYYY-MM-DD
+- **Status:** Proposed | Accepted | Superseded by ADR-XXX
+- **Context:** What problem or constraint motivates this decision?
+- **Decision:** What is being chosen?
+- **Consequences:** Trade-offs, migration needs, and verification requirements.
+```
+
+---
+
+## Iteration Log
+
+| Date | Iteration | Summary | Linked Docs / ADRs |
+| :--- | :--- | :--- | :--- |
+| 2026-12-16 | `00-scaffold` | Initialized engineering scaffold (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`) tailored to `README.md`, `docs/PRD.md`, `docs/architecture.md`, and Excalidraw diagrams. | ADR-001 to ADR-005 |
