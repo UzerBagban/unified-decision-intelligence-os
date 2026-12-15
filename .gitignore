@@ -6,7 +6,6 @@
 
 # Python virtual environments & caches
 .venv/
-backend/.venv/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -19,10 +18,6 @@ coverage.xml
 .coverage
 .coverage.*
 htmlcov/
-
-# Frontend dependencies & build artifacts
-frontend/node_modules/
-frontend/dist/
 
 # OLAP & ML artifacts
 *.duckdb

@@ -3,7 +3,4 @@ dist/
 .vite/
 coverage/
 *.tsbuildinfo
-.env
-.env.local
-.env.*.local
 *.log

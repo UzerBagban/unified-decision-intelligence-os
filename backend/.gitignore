@@ -1,13 +1,4 @@
-.venv/
-__pycache__/
-*.py[cod]
-*$py.class
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-coverage.xml
-htmlcov/
+# Python packaging & build artifacts (shared Python/test patterns live in root .gitignore)
 dist/
 build/
 *.egg-info/
