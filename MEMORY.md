@@ -4,11 +4,14 @@ Living reference of verified repository state, domain concepts, and architectura
 
 ---
 
-## 1. Repository State (Baseline)
+## 1. Repository State (Phase 1 Complete)
 
-- **Current contents:** Documentation and architecture diagrams only (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/architecture.excalidraw`, `docs/diagrams/workflow.excalidraw`, `.vscode/settings.json`) plus engineering scaffold files (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`).
-- **Implementation status:** Application source code (`frontend/`, `backend/`, `workers/`, DB migrations, CI workflows, package manifests) has **not yet been scaffolded**.
-- **Local environment tools observed:** `python`, `node`, `npm`, `pnpm`, `uv`, `pytest`, `docker` are available on PATH; `ruff`, `mypy`, `rtk`, and `ponytail` are not installed globally in this environment.
+- **Current contents:** Documentation and architecture diagrams (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/architecture.excalidraw`, `docs/diagrams/workflow.excalidraw`, `.vscode/settings.json`), engineering governance (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`), local infra (`docker-compose.yml`, `.env.example`, `.gitignore`), backend package & test scaffold (`backend/pyproject.toml`, `backend/uv.lock`, `backend/app/`, `backend/workers/`, `backend/tests/`, `backend/.gitignore`), and frontend SPA scaffold (`frontend/package.json`, `frontend/pnpm-lock.yaml`, `frontend/tsconfig.json`, `frontend/vite.config.ts`, `frontend/eslint.config.js`, `frontend/src/`, `frontend/.gitignore`).
+- **Implementation status:** **Phase 1 complete and verified on `main`** (`UzerBagban/phase1-infra`, `UzerBagban/phase1-backend`, and `UzerBagban/phase1-frontend` merged; `.gitignore` rules deduplicated across root, `backend/`, and `frontend/`). Domain routers, ML/OLAP engines, DB migrations, and routed UI pages remain to be built in Phase 2+.
+- **Verified tooling & environment:**
+  - **Infra:** Docker Compose (`postgres:16-alpine`, `redis:7-alpine`) validated via `docker compose --env-file .env.example config`.
+  - **Backend (`uv`):** `backend/uv.lock` synced cleanly (76 packages installed into `backend/.venv` with CPython 3.14.7; `requires-python >= 3.11`); `pytest` (1 smoke test, 100% branch coverage), `ruff check`, `ruff format --check`, strict `mypy app workers`, and `bandit -r app workers` all pass inside `uv run`.
+  - **Frontend (`pnpm` v11.25.0):** `frontend/pnpm-lock.yaml` installed cleanly (274 packages: React 19.3.1, React Router DOM 7.18.7, Recharts 3.11.3, Lucide React 1.91.0, TypeScript 5.9.3 with `strict: true`, Vite 8.4.3, Vitest 5.1.2, ESLint 10.17.0); `pnpm test` (2 tests), `pnpm lint`, `pnpm tsc --noEmit`, and `pnpm build` all pass.
 
 ---
 
