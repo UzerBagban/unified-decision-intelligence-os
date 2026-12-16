@@ -130,14 +130,20 @@ class OLAPRepositoryProtocol(Protocol):
 
 @runtime_checkable
 class CacheBackendProtocol(Protocol):
-    """Structural protocol for optional synchronous key-value cache backends."""
+    """Structural protocol for optional asynchronous key-value cache backends."""
 
-    def get(self, key: str) -> str | bytes | None:
+    async def get(self, key: str) -> str | bytes | None:
         """Retrieve a cached payload by key, or None on miss."""
         ...
 
-    def set(self, key: str, value: str, ttl_seconds: int = _DEFAULT_CACHE_TTL_SECONDS) -> None:
+    async def set(
+        self, key: str, value: str, ttl_seconds: int = _DEFAULT_CACHE_TTL_SECONDS
+    ) -> None:
         """Store a serialized payload under key with a TTL in seconds."""
+        ...
+
+    async def delete(self, key: str) -> None:
+        """Delete a cached payload by key."""
         ...
 
 
@@ -498,7 +504,7 @@ class KPIAnomalyEngine:
             z_threshold=z_threshold,
         )
 
-    def drilldown_pareto(
+    async def drilldown_pareto(
         self,
         tenant_id: str,
         metric_name: str,
@@ -525,7 +531,7 @@ class KPIAnomalyEngine:
             baseline_end,
         )
         if self._cache is not None:
-            cached_payload = self._cache.get(cache_key)
+            cached_payload = await self._cache.get(cache_key)
             if cached_payload is not None:
                 if isinstance(cached_payload, bytes):
                     return DimensionalDrilldownResult.model_validate_json(
@@ -554,7 +560,7 @@ class KPIAnomalyEngine:
             contributors=contributors,
         )
         if self._cache is not None:
-            self._cache.set(
+            await self._cache.set(
                 cache_key,
                 result.model_dump_json(),
                 ttl_seconds=self._cache_ttl_seconds,

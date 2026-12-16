@@ -390,7 +390,7 @@ def test_input_sorting_and_validation_errors() -> None:
         engine.detect_anomalies("tenant-a", "arr", [(date(2026, 11, 1), math.nan)])
 
 
-def test_dimensional_pareto_with_duckdb_and_in_memory_cache() -> None:
+async def test_dimensional_pareto_with_duckdb_and_in_memory_cache() -> None:
     """Verify Pareto drill-down with DuckDBOLAPRepository, InMemoryCache, and tenant scoping."""
     repo = DuckDBOLAPRepository(db_path=":memory:")
     repo.ensure_schema()
@@ -475,7 +475,7 @@ def test_dimensional_pareto_with_duckdb_and_in_memory_cache() -> None:
     cache = InMemoryCache()
     engine = KPIAnomalyEngine(olap_repo=repo, cache=cache)
 
-    first = engine.drilldown_pareto(
+    first = await engine.drilldown_pareto(
         tenant_id="tenant-a",
         metric_name="revenue",
         dimension="region",
@@ -503,7 +503,7 @@ def test_dimensional_pareto_with_duckdb_and_in_memory_cache() -> None:
 
     repo.get_dimensional_pareto = counted_pareto  # type: ignore[method-assign]
 
-    second = engine.drilldown_pareto(
+    second = await engine.drilldown_pareto(
         tenant_id="tenant-a",
         metric_name="revenue",
         dimension="region",
@@ -515,7 +515,7 @@ def test_dimensional_pareto_with_duckdb_and_in_memory_cache() -> None:
     assert call_count == 0
 
     # Different tenant must miss tenant-a's cache entry and query OLAP for tenant-b.
-    tenant_b = engine.drilldown_pareto(
+    tenant_b = await engine.drilldown_pareto(
         tenant_id="tenant-b",
         metric_name="revenue",
         dimension="region",
@@ -528,14 +528,14 @@ def test_dimensional_pareto_with_duckdb_and_in_memory_cache() -> None:
     assert tenant_b.contributors[0].current_value == pytest.approx(9999.0)
 
 
-def test_drilldown_pareto_rejects_invalid_dimension_and_dates() -> None:
+async def test_drilldown_pareto_rejects_invalid_dimension_and_dates() -> None:
     """Invalid dimensions raise ValueError without touching OLAP or cache."""
     repo = DuckDBOLAPRepository(db_path=":memory:")
     repo.ensure_schema()
     engine = KPIAnomalyEngine(olap_repo=repo, cache=InMemoryCache())
 
     with pytest.raises(ValueError, match="Unsupported dimension"):
-        engine.drilldown_pareto(
+        await engine.drilldown_pareto(
             tenant_id="tenant-a",
             metric_name="revenue",
             dimension="country; DROP TABLE kpi_fact_daily",
@@ -545,7 +545,7 @@ def test_drilldown_pareto_rejects_invalid_dimension_and_dates() -> None:
         )
 
     with pytest.raises(ValueError, match="baseline_start"):
-        engine.drilldown_pareto(
+        await engine.drilldown_pareto(
             tenant_id="tenant-a",
             metric_name="revenue",
             dimension="region",
@@ -607,7 +607,7 @@ def test_detect_from_repository_end_to_end() -> None:
         )
 
 
-def test_bytes_cache_missing_repo_and_hw_failure_fallback(
+async def test_bytes_cache_missing_repo_and_hw_failure_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify bytes cache decoding, missing repository guards, and HW fit fallback."""
@@ -620,7 +620,7 @@ def test_bytes_cache_missing_repo_and_hw_failure_fallback(
             date(2026, 11, 3),
         )
     with pytest.raises(ValueError, match="olap_repo"):
-        engine_no_repo.drilldown_pareto(
+        await engine_no_repo.drilldown_pareto(
             "tenant-a",
             "revenue",
             "region",
@@ -647,11 +647,20 @@ def test_bytes_cache_missing_repo_and_hw_failure_fallback(
         def __init__(self) -> None:
             self.data: dict[str, bytes] = {}
 
-        def get(self, key: str) -> bytes | None:
+        async def get(self, key: str) -> bytes | None:
             return self.data.get(key)
 
-        def set(self, key: str, value: str, ttl_seconds: int = 300) -> None:
+        async def set(self, key: str, value: str, ttl_seconds: int = 300) -> None:
             self.data[key] = value.encode("utf-8")
+
+        async def delete(self, key: str) -> None:
+            self.data.pop(key, None)
+
+        async def get_json(self, key: str) -> Any | None:
+            return None
+
+        async def set_json(self, key: str, value: Any, ttl_seconds: int | None = None) -> None:
+            pass
 
     repo = DuckDBOLAPRepository(db_path=":memory:")
     repo.ensure_schema()
@@ -681,7 +690,7 @@ def test_bytes_cache_missing_repo_and_hw_failure_fallback(
     )
     bytes_cache = BytesCache()
     cached_engine = KPIAnomalyEngine(olap_repo=repo, cache=bytes_cache)
-    first = cached_engine.drilldown_pareto(
+    first = await cached_engine.drilldown_pareto(
         "tenant-a",
         "revenue",
         "region",
@@ -689,7 +698,7 @@ def test_bytes_cache_missing_repo_and_hw_failure_fallback(
         date(2026, 11, 1),
         date(2026, 11, 1),
     )
-    second = cached_engine.drilldown_pareto(
+    second = await cached_engine.drilldown_pareto(
         "tenant-a",
         "revenue",
         "region",

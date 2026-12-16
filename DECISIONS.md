@@ -69,3 +69,4 @@ Architectural Decision Records (ADRs) and iteration log for **Unified Decision I
 | :--- | :--- | :--- | :--- |
 | 2026-12-16 | `00-scaffold` | Initialized engineering scaffold (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`) tailored to `README.md`, `docs/PRD.md`, `docs/architecture.md`, and Excalidraw diagrams. | ADR-001 to ADR-005 |
 | 2026-12-16 | `01-phase1-bootstrap` | Merged `UzerBagban/phase1-infra`, `UzerBagban/phase1-backend`, and `UzerBagban/phase1-frontend` into `main`, deduplicated `.gitignore` rules, and verified all 10 Phase 1 gates pass. | ADR-006 |
+| 2026-12-17 | `02-phases2-5-full-mvp` | Completed Phases 2–5: Core/Auth/RBAC, OLTP+Alembic, DuckDB OLAP repository, KPI/Churn/Pricing engines, Cross-Module Event Bus, deterministic seed/training workers, 7 FastAPI routers with SSRF & RBAC guards, and 6-route WCAG 2.1 AA React+TS SPA. Verified 87 backend tests and 17 frontend tests. | ADR-001 to ADR-006 |

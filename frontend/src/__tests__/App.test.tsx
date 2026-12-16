@@ -15,7 +15,7 @@ describe('App', () => {
       screen.getByRole('navigation', { name: 'Primary navigation' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('heading', { name: 'Executive Overview' }),
+      screen.getByRole('heading', { name: 'Sign in to view Executive Overview' }),
     ).toBeInTheDocument();
   });
 
@@ -27,7 +27,7 @@ describe('App', () => {
     );
 
     expect(
-      screen.getByRole('heading', { name: 'Pricing & Margin Guardrails' }),
+      screen.getByRole('heading', { name: 'Sign in to view Pricing Guardrails' }),
     ).toBeInTheDocument();
   });
 });
