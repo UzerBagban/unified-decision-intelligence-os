@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+
 from alembic import op
 
 revision: str = "0001_initial_oltp_schema"
@@ -278,8 +279,12 @@ def upgrade() -> None:
         ["correlation_id"],
         unique=False,
     )
-    op.create_index(op.f("ix_investigations_kpi_name"), "investigations", ["kpi_name"], unique=False)
-    op.create_index(op.f("ix_investigations_severity"), "investigations", ["severity"], unique=False)
+    op.create_index(
+        op.f("ix_investigations_kpi_name"), "investigations", ["kpi_name"], unique=False
+    )
+    op.create_index(
+        op.f("ix_investigations_severity"), "investigations", ["severity"], unique=False
+    )
     op.create_index(op.f("ix_investigations_status"), "investigations", ["status"], unique=False)
     op.create_index(
         op.f("ix_investigations_tenant_id"), "investigations", ["tenant_id"], unique=False

@@ -118,14 +118,12 @@ class Settings(BaseSettings):
                 f"in '{self.app_env}' environment."
             )
         lowered = secret.lower()
-        if lowered in _KNOWN_PLACEHOLDER_SECRETS or "change-me" in lowered:
+        if lowered in _KNOWN_PLACEHOLDER_SECRETS or "change-me" in lowered or "changeme" in lowered:
             raise ValueError(
                 f"JWT_SECRET_KEY uses a placeholder secret, which is forbidden in '{self.app_env}'."
             )
         if any("*" in origin for origin in self.cors_origins):
-            raise ValueError(
-                f"Wildcard CORS_ORIGINS is forbidden in '{self.app_env}' environment."
-            )
+            raise ValueError(f"Wildcard CORS_ORIGINS is forbidden in '{self.app_env}' environment.")
         return self
 
 

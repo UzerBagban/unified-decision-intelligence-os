@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import StaticPool
 
-from app.core.config import Settings, get_settings
+from app.core.config import get_settings
 
 
 def normalize_async_database_url(database_url: str) -> str:

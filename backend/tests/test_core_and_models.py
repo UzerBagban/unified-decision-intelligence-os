@@ -10,7 +10,6 @@ from typing import Annotated
 
 import jwt
 import pytest
-from alembic import command
 from alembic.config import Config
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -19,6 +18,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
 
+from alembic import command
 from app.core.cache import CacheBackend, InMemoryCache, RedisCache, create_cache
 from app.core.config import Settings, get_settings
 from app.core.database import DatabaseManager, DuckDBManager, normalize_async_database_url
@@ -76,9 +76,7 @@ class TestSettingsValidation:
             "changeme-and-padded-to-more-than-thirty-two-chars",
         ],
     )
-    def test_rejects_short_or_placeholder_secret_in_production(
-        self, bad_prod_secret: str
-    ) -> None:
+    def test_rejects_short_or_placeholder_secret_in_production(self, bad_prod_secret: str) -> None:
         with pytest.raises(ValidationError):
             _dev_settings(
                 app_env="production",
@@ -259,7 +257,9 @@ class TestCacheBackends:
         now = 110.0
         assert await cache.get("k1") is None
 
-        await cache.set_json("shap:acct_1", {"score": 0.82, "drivers": ["usage_drop"]}, ttl_seconds=5)
+        await cache.set_json(
+            "shap:acct_1", {"score": 0.82, "drivers": ["usage_drop"]}, ttl_seconds=5
+        )
         assert await cache.get_json("shap:acct_1") == {"score": 0.82, "drivers": ["usage_drop"]}
 
         await cache.delete("shap:acct_1")
@@ -300,9 +300,7 @@ class TestOLTPModelsAndDatabase:
         assert normalize_async_database_url("postgresql://u:p@h:5432/db").startswith(
             "postgresql+asyncpg://"
         )
-        assert normalize_async_database_url("sqlite:///./test.db").startswith(
-            "sqlite+aiosqlite://"
-        )
+        assert normalize_async_database_url("sqlite:///./test.db").startswith("sqlite+aiosqlite://")
 
         db = DatabaseManager("sqlite+aiosqlite:///:memory:")
         try:
@@ -349,6 +347,9 @@ class TestOLTPModelsAndDatabase:
                     rationale="Strategic renewal match",
                     correlation_id="corr-1",
                 )
+                session.add(approval)
+                await session.flush()  # Generate approval.id before creating AuditLog
+
                 intervention = Intervention(
                     tenant_id=tenant.id,
                     account_id="acct-100",
@@ -392,7 +393,7 @@ class TestOLTPModelsAndDatabase:
                     idempotency_key="idem-1",
                     metadata_json={"proposed_price": "740.0000"},
                 )
-                session.add_all([approval, intervention, investigation, connector, audit])
+                session.add_all([intervention, investigation, connector, audit])
                 await session.commit()
 
                 # Verify records persisted
@@ -407,20 +408,62 @@ class TestOLTPModelsAndDatabase:
                     await session.flush()
                 await session.rollback()
 
-                # Verify before_flush blocks deletes of AuditLog
-                fetched_again = (
-                    await session.execute(select(AuditLog).where(AuditLog.id == audit.id))
-                ).scalar_one()
-                await session.delete(fetched_again)
-                with pytest.raises(AuditLogImmutabilityError):
-                    await session.flush()
-                await session.rollback()
-
             # Verify mapper-level before_update and before_delete hooks directly
             with pytest.raises(AuditLogImmutabilityError):
                 _prevent_audit_log_update(None, None, None)
             with pytest.raises(AuditLogImmutabilityError):
                 _prevent_audit_log_delete(None, None, None)
+        finally:
+            await db.dispose()
+
+    async def test_audit_log_delete_blocked(self) -> None:
+        """Verify that AuditLog deletions are blocked by before_flush hook."""
+        db = DatabaseManager("sqlite+aiosqlite:///:memory:")
+        try:
+            async with db.engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+
+            async with db.session_factory() as session:
+                tenant = Tenant(name="Acme Corp", slug="acme-corp")
+                session.add(tenant)
+                await session.flush()
+
+                user = User(
+                    tenant_id=tenant.id,
+                    email="csm@acme.io",
+                    full_name="Alex CSM",
+                    password_hash=hash_password("StrongPass!123"),
+                    role=Role.CSM.value,
+                )
+                session.add(user)
+                await session.flush()
+
+                audit = AuditLog(
+                    tenant_id=tenant.id,
+                    actor_id=user.id,
+                    actor_email=user.email,
+                    actor_role=user.role,
+                    module="pricing",
+                    action="approval.requested",
+                    severity="warning",
+                    entity_type="approval_request",
+                    entity_id="test-entity-id",
+                    rationale="Test",
+                    correlation_id="corr-1",
+                    idempotency_key="idem-1",
+                    metadata_json={},
+                )
+                session.add(audit)
+                await session.commit()
+
+                # Verify delete is blocked
+                fetched = (
+                    await session.execute(select(AuditLog).where(AuditLog.id == audit.id))
+                ).scalar_one()
+                await session.delete(fetched)
+                with pytest.raises(AuditLogImmutabilityError):
+                    await session.flush()
+                await session.rollback()
         finally:
             await db.dispose()
 
