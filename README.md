@@ -26,3 +26,27 @@ An end-to-end, multi-page **Decision Intelligence Operating System** for SaaS an
 - [System Architecture & Data Model](./docs/architecture.md)
 - [Architecture Diagram (Excalidraw)](./docs/diagrams/architecture.excalidraw)
 - [Cross-Module Workflow Diagram (Excalidraw)](./docs/diagrams/workflow.excalidraw)
+
+## Project Status & Verification
+
+- **Status:** Phases 1–5 implemented, hardened via 4-round adversarial review loop, and merged to `main` (PR #1, `3604154`).
+- **Backend (`backend/`):** FastAPI + SQLAlchemy 2.0/Alembic + DuckDB OLAP + KPI/Churn/Pricing engines + Cross-Module Event Bus & workers (`uv run pytest -v`: 92 passed; `ruff`, `mypy`, and `bandit -ll` clean).
+- **Frontend (`frontend/`):** React 19 + TypeScript 5.9 + React Router 7 + Recharts 3 6-route SPA (`pnpm test --run`: 22 passed; `eslint`, `tsc --noEmit`, and `vite build` clean).
+
+## Quick Start
+
+```powershell
+# 1. Start PostgreSQL & Redis
+docker compose up -d
+
+# 2. Backend migrations, API & tests
+cd backend
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload
+uv run pytest -v
+
+# 3. Frontend SPA & tests
+cd ../frontend
+pnpm dev
+pnpm test --run
+```

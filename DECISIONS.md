@@ -48,6 +48,13 @@ Architectural Decision Records (ADRs) and iteration log for **Unified Decision I
 - **Decision:** Standardize on Docker Compose (`postgres:16-alpine` + `redis:7-alpine` configured via `.env.example`), `uv` + `hatchling` for `backend/` (`backend/uv.lock`, `requires-python >= 3.11`, FastAPI/SQLAlchemy/DuckDB/XGBoost/SHAP/statsmodels, `pytest`/`pytest-cov`, `ruff`, strict `mypy`, `bandit`), and `pnpm` for `frontend/` (`frontend/pnpm-lock.yaml`, React 19, React Router 7, Recharts 3, TypeScript 5.9 strict mode, Vite 8, Vitest 5, ESLint 10). Keep shared environment/Python/coverage ignores in root `.gitignore` and scope `backend/.gitignore` and `frontend/.gitignore` to package-specific artifacts.
 - **Consequences:** Reproducible environments via committed lockfiles (`uv.lock`, `pnpm-lock.yaml`) and verified Phase 1 CI-equivalent gates on `main` without global `ruff`/`mypy` dependencies.
 
+### ADR-007: Adversarial Review-Loop Hardening & Production Safety Invariants
+- **Date:** 2026-12-19
+- **Status:** Accepted
+- **Context:** Multi-round adversarial review of Phases 2–5 exposed contract mismatches, event-loop blocking, concurrency races, cross-tenant edge cases, and key-length risks prior to merging PR #1.
+- **Decision:** Enforce server-side floor/margin recomputation on pricing overrides, atomic conditional `UPDATE ... WHERE status = 'pending'` transitions, SHA-256 bounded (`<= 128` char) cascading `AuditLog.idempotency_key` values, `asyncio.to_thread` offloading for sync DuckDB/Holt-Winters/Argon2 work, database-level append-only triggers (`0002_audit_log_immutability_trigger.py`), `AVG` aggregation for ratio KPIs, gated dev-only demo credentials, and tenant/user-keyed React `<Routes>` remounting.
+- **Consequences:** Verified across 4 clean-worktree review rounds (92 backend tests, 22 frontend tests) and squash-merged to `main` in commit `3604154`.
+
 ---
 
 ## ADR Template
@@ -70,3 +77,4 @@ Architectural Decision Records (ADRs) and iteration log for **Unified Decision I
 | 2026-12-16 | `00-scaffold` | Initialized engineering scaffold (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`) tailored to `README.md`, `docs/PRD.md`, `docs/architecture.md`, and Excalidraw diagrams. | ADR-001 to ADR-005 |
 | 2026-12-16 | `01-phase1-bootstrap` | Merged `UzerBagban/phase1-infra`, `UzerBagban/phase1-backend`, and `UzerBagban/phase1-frontend` into `main`, deduplicated `.gitignore` rules, and verified all 10 Phase 1 gates pass. | ADR-006 |
 | 2026-12-17 | `02-phases2-5-full-mvp` | Completed Phases 2–5: Core/Auth/RBAC, OLTP+Alembic, DuckDB OLAP repository, KPI/Churn/Pricing engines, Cross-Module Event Bus, deterministic seed/training workers, 7 FastAPI routers with SSRF & RBAC guards, and 6-route WCAG 2.1 AA React+TS SPA. Verified 87 backend tests and 17 frontend tests. | ADR-001 to ADR-006 |
+| 2026-12-19 | `03-review-loop-ship` | Completed 4-round adversarial `/review-loop` hardening across backend, OLAP/ML engines, event bus, Alembic triggers (`0002`), and 6-route frontend SPA; converged cleanly and squash-merged PR #1 (`3604154`) to `main` (92 backend tests, 22 frontend tests). | ADR-007 |

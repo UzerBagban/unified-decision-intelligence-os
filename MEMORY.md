@@ -6,10 +6,14 @@ Living reference of verified repository state, domain concepts, and architectura
 
 ## 1. Repository State (Phases 1–5 Complete)
 
-- **Current contents:** Documentation and architecture diagrams (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/*.excalidraw`), engineering governance (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`), local infra (`docker-compose.yml`, `.env.example`), full backend (`backend/app/core/`, `backend/app/models/oltp.py`, `backend/alembic/`, `backend/app/repositories/olap.py`, `backend/app/engines/`, `backend/app/schemas/api.py`, `backend/app/routers/`, `backend/app/main.py`, `backend/workers/`, `backend/tests/`), and full 6-route frontend SPA (`frontend/src/api/`, `frontend/src/context/`, `frontend/src/components/`, `frontend/src/pages/`, `frontend/src/__tests__/`).
-- **Implementation status:** **Phases 1 through 5 implemented and verified on `main`**:
-  - **Backend (`uv`):** `uv run pytest -v` (87 passed), `uv run ruff check .` (0 errors), `uv run ruff format --check .` (40 files formatted), `uv run mypy app workers` (0 issues in 29 source files), and `uv run bandit -r app workers -ll` (0 medium/high issues across 6,498 LOC).
-  - **Frontend (`pnpm`):** `pnpm test` (3 files, 17 passed), `pnpm lint` (0 errors/warnings), `pnpm tsc --noEmit` (0 errors), and `pnpm build` (production bundle built cleanly).
+- **Current contents:** Documentation and architecture diagrams (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/*.excalidraw`), engineering governance (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`), local infra (`docker-compose.yml`, `.env.example`), full backend (`backend/app/core/`, `backend/app/models/oltp.py`, `backend/alembic/versions/0001_initial_oltp_schema.py`, `backend/alembic/versions/0002_audit_log_immutability_trigger.py`, `backend/app/repositories/olap.py`, `backend/app/engines/`, `backend/app/schemas/api.py`, `backend/app/routers/`, `backend/app/main.py`, `backend/workers/`, `backend/tests/`), and full 6-route frontend SPA (`frontend/src/api/`, `frontend/src/context/`, `frontend/src/components/`, `frontend/src/pages/`, `frontend/src/__tests__/`).
+- **Implementation status:** **Phases 1 through 5 implemented, hardened via 4-round adversarial `/review-loop`, and merged to `main` (PR #1, commit `3604154`)**:
+  - **Backend (`uv`):** `uv run pytest -v` (92 passed across 8 test files), `uv run ruff check .` (0 errors), `uv run ruff format --check .` (41 files formatted), `uv run mypy app workers` (0 issues in 29 source files), and `uv run bandit -r app workers -ll` (0 medium/high issues across 7,006 LOC).
+  - **Frontend (`pnpm`):** `pnpm test --run` (3 test files, 22 passed), `pnpm lint` (0 errors/warnings), `pnpm tsc --noEmit` (0 errors), and `pnpm build` (production bundle built cleanly).
+- **Known deferred / follow-up items:**
+  - ClickHouse `OLAPRepository` adapter (`OLAP_ENGINE=clickhouse` fails fast with `NotImplementedError`; DuckDB is active).
+  - Dedicated pricing rule CRUD & RBAC user-management endpoints.
+  - Small-sample (`<= 6` points) KPI MAD scale estimator & prior warmup lookback window; worker `idempotency_key` bounding in `backend/workers/main.py`; `strip_whitespace` constraints on request schemas; `create_app(settings=...)` propagation to `app.state.settings`; and `KpiExplorerPage` `setDrilldownData`/`activeSeries` fallback polish on subsequent failed refetches.
 
 ---
 
