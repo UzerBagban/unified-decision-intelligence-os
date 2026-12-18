@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, timedelta
 from typing import Annotated
 
@@ -44,7 +45,8 @@ async def get_overview(
             detail="start_date must be on or before end_date.",
         )
 
-    metrics = olap_repo.get_overview_metrics(
+    metrics = await asyncio.to_thread(
+        olap_repo.get_overview_metrics,
         tenant_id=current_user.tenant_id,
         start_date=effective_start,
         end_date=effective_end,
@@ -52,7 +54,8 @@ async def get_overview(
 
     critical_count = 0
     for metric_name in _OVERVIEW_METRICS:
-        report = kpi_engine.detect_from_repository(
+        report = await asyncio.to_thread(
+            kpi_engine.detect_from_repository,
             tenant_id=current_user.tenant_id,
             metric_name=metric_name,
             start_date=effective_start,

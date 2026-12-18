@@ -10,15 +10,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import CacheBackend
 from app.core.security import CurrentUser, Role, require_roles
-from app.dependencies import get_churn_engine, get_db_session, get_olap_repo
+from app.dependencies import get_cache, get_churn_engine, get_db_session, get_olap_repo
 from app.engines.churn_decision import (
-    DEFAULT_CATEGORY_MAPPINGS,
     ChurnAccountInput,
     ChurnDecisionEngine,
-    ChurnFeatureVector,
+    ChurnExplanation,
+    build_shap_cache_key,
+    snapshot_to_churn_input,
 )
-from app.models.oltp import AuditLog, Intervention
+from app.models.oltp import AuditLog, Intervention, User
 from app.repositories.olap import AccountSnapshot, OLAPRepository
 from app.schemas.api import (
     ChurnDetailResponse,
@@ -30,24 +32,16 @@ from app.schemas.api import (
 
 router = APIRouter(prefix="/api/churn", tags=["churn"])
 
-_SEGMENT_TO_COMPANY_SIZE: dict[str, str] = {
-    "smb": "smb",
-    "mid_market": "mid_market",
-    "mid-market": "mid_market",
-    "enterprise": "enterprise",
-}
 
-_REGION_ALIASES: dict[str, str] = {
-    "na": "na",
-    "north_america": "na",
-    "americas": "na",
-    "us": "na",
-    "emea": "emea",
-    "eu": "emea",
-    "europe": "emea",
-    "apac": "apac",
-    "latam": "latam",
-}
+def _snapshot_to_account_input(
+    snapshot: AccountSnapshot,
+    engine: ChurnDecisionEngine,
+) -> ChurnAccountInput:
+    """Convert an OLAP `AccountSnapshot` into a validated `ChurnAccountInput`."""
+    return snapshot_to_churn_input(
+        snapshot,
+        category_mappings=engine.artifact.metadata.category_mappings,
+    )
 
 
 def _to_queue_item(
@@ -73,54 +67,6 @@ def _to_queue_item(
     )
 
 
-def _snapshot_to_account_input(
-    snapshot: AccountSnapshot,
-    engine: ChurnDecisionEngine,
-) -> ChurnAccountInput:
-    """Convert an OLAP `AccountSnapshot` into a validated `ChurnAccountInput`."""
-    mappings = engine.artifact.metadata.category_mappings
-    industry_map = mappings.get("industry", DEFAULT_CATEGORY_MAPPINGS["industry"])
-    size_map = mappings.get("company_size", DEFAULT_CATEGORY_MAPPINGS["company_size"])
-    region_map = mappings.get("region", DEFAULT_CATEGORY_MAPPINGS["region"])
-
-    industry = "saas" if "saas" in industry_map else next(iter(industry_map))
-
-    raw_segment = snapshot.segment.strip().lower()
-    company_size = _SEGMENT_TO_COMPANY_SIZE.get(raw_segment, raw_segment)
-    if company_size not in size_map:
-        company_size = "mid_market" if "mid_market" in size_map else next(iter(size_map))
-
-    raw_region = snapshot.region.strip().lower()
-    region = _REGION_ALIASES.get(raw_region, raw_region)
-    if region not in region_map:
-        region = "na" if "na" in region_map else next(iter(region_map))
-
-    usage_pct = (
-        snapshot.usage_score * 100.0 if 0.0 < snapshot.usage_score <= 1.0 else snapshot.usage_score
-    )
-    usage_pct = max(0.0, min(100.0, usage_pct if usage_pct > 0.0 else 50.0))
-    support_hrs = round(max(1.0, min(72.0, 4.0 + snapshot.churn_probability * 36.0)), 2)
-
-    features = ChurnFeatureVector(
-        industry=industry,
-        company_size=company_size,
-        region=region,
-        tenure_months=float(max(0, snapshot.tenure_months)),
-        support_response_hrs=support_hrs,
-        onboarding_completion_pct=round(usage_pct, 2),
-        seat_utilization_pct=round(usage_pct, 2),
-        discount_pct=round(max(0.0, min(100.0, snapshot.discount_pct)), 2),
-    )
-    return ChurnAccountInput(
-        tenant_id=snapshot.tenant_id,
-        account_id=snapshot.account_id,
-        account_name=snapshot.account_name,
-        arr=snapshot.arr,
-        features=features,
-        saveability=snapshot.saveability,
-    )
-
-
 @router.get("/queue", response_model=ChurnQueueResponse)
 async def get_churn_queue(
     current_user: Annotated[
@@ -132,7 +78,7 @@ async def get_churn_queue(
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> ChurnQueueResponse:
     """Return ESV-ranked at-risk accounts for the authenticated tenant."""
-    snapshots = olap_repo.get_accounts(current_user.tenant_id)
+    snapshots = await asyncio.to_thread(olap_repo.get_accounts, current_user.tenant_id)
     model_version = (
         churn_engine.artifact.metadata.model_version if churn_engine is not None else None
     )
@@ -155,10 +101,13 @@ async def get_churn_account_detail(
     ],
     olap_repo: Annotated[OLAPRepository, Depends(get_olap_repo)],
     churn_engine: Annotated[ChurnDecisionEngine | None, Depends(get_churn_engine)],
+    cache: Annotated[CacheBackend, Depends(get_cache)],
     target_prob: Annotated[float, Query(ge=0.0, le=1.0)] = 0.35,
 ) -> ChurnDetailResponse:
     """Return account churn detail with TreeSHAP attributions and locked-firmographic recourse."""
-    snapshot = olap_repo.get_account_by_id(current_user.tenant_id, account_id)
+    snapshot = await asyncio.to_thread(
+        olap_repo.get_account_by_id, current_user.tenant_id, account_id
+    )
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -174,7 +123,23 @@ async def get_churn_account_detail(
         return ChurnDetailResponse(account=queue_item, explanation=None, recourse=None)
 
     account_input = _snapshot_to_account_input(snapshot, churn_engine)
-    explanation = await asyncio.to_thread(churn_engine.explain_account, account_input)
+    shap_cache_key = build_shap_cache_key(
+        account_input.tenant_id,
+        account_input.account_id,
+        churn_engine.artifact.metadata.model_version,
+        features=account_input.features,
+    )
+    explanation: ChurnExplanation | None = None
+    cached_raw = await cache.get(shap_cache_key)
+    if cached_raw is not None:
+        cached_text = cached_raw.decode("utf-8") if isinstance(cached_raw, bytes) else cached_raw
+        explanation = ChurnExplanation.model_validate_json(cached_text).model_copy(
+            update={"cache_hit": True}
+        )
+    else:
+        explanation = await asyncio.to_thread(churn_engine.explain_account, account_input)
+        await cache.set(shap_cache_key, explanation.model_dump_json(), ttl_seconds=3600)
+
     recourse = await asyncio.to_thread(
         churn_engine.recommend_recourse,
         account_input,
@@ -224,6 +189,25 @@ async def create_intervention(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> InterventionResponse:
     """Assign a customer success retention playbook and append an immutable `AuditLog`."""
+    cleaned_assigned_to = current_user.user_id
+    if payload.assigned_to is not None and payload.assigned_to.strip():
+        candidate_assignee = payload.assigned_to.strip()
+        assignee = (
+            await session.execute(
+                select(User).where(
+                    User.id == candidate_assignee,
+                    User.tenant_id == current_user.tenant_id,
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if assignee is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="assigned_to must reference an active user in the current tenant.",
+            )
+        cleaned_assigned_to = candidate_assignee
+
     intervention_id = str(uuid.uuid4())
     corr_id = (
         payload.correlation_id.strip()
@@ -237,7 +221,7 @@ async def create_intervention(
         id=intervention_id,
         tenant_id=current_user.tenant_id,
         account_id=cleaned_account_id,
-        assigned_to=payload.assigned_to or current_user.user_id,
+        assigned_to=cleaned_assigned_to,
         created_by=current_user.user_id,
         playbook_name=cleaned_playbook,
         status="assigned",

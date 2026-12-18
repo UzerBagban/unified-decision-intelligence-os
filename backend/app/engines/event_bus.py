@@ -9,6 +9,7 @@ from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.engines.kpi_anomaly import KPIAnomalyEngine, OLAPRepositoryProtocol, SeverityLevel
@@ -228,8 +229,11 @@ class CrossModuleEventBus:
             olap_repo=self._olap_repo,
         )
 
-        # Look for a margin drop (negative residual) in the detected anomalies.
-        margin_drops = [pt for pt in report.anomalies if pt.residual < 0.0]
+        # Look for a recent margin drop (negative residual within last 7 days of end_date).
+        recent_cutoff = end_date - timedelta(days=7)
+        margin_drops = [
+            pt for pt in report.anomalies if pt.residual < 0.0 and pt.metric_date >= recent_cutoff
+        ]
         if not margin_drops:
             return []
 
@@ -291,25 +295,15 @@ class CrossModuleEventBus:
                 continue
             correlated.append(acct)
 
-        if not correlated and affected_set:
-            # Fall back to any high-risk accounts in the channel if explicit IDs were not high-risk.
-            correlated = [
-                acct
-                for acct in accounts
-                if acct.churn_probability >= self._churn_risk_threshold
-                and (event.channel is None or acct.channel == event.channel)
-            ]
-
         emitted: list[str] = []
         for acct in correlated[:5]:
-            prev_prob = max(0.0, round(acct.churn_probability - 0.12, 4))
             spike_event = ChurnRiskSpikedEvent(
                 tenant_id=event.tenant_id,
                 correlation_id=event.correlation_id,
                 idempotency_key=f"{event.idempotency_key}:churn:{acct.account_id}",
                 account_id=acct.account_id,
                 account_name=acct.account_name,
-                previous_probability=prev_prob,
+                previous_probability=acct.churn_probability,
                 new_probability=acct.churn_probability,
                 expected_save_value=acct.expected_save_value,
                 top_driver=acct.top_driver,
@@ -349,12 +343,28 @@ class CrossModuleEventBus:
                 cascaded_events=[],
             )
 
-        audit_entry = await self._append_audit_log(
-            event,
-            actor_id=actor_id,
-            actor_email=actor_email,
-            actor_role=actor_role,
-        )
+        try:
+            async with self._session.begin_nested():
+                audit_entry = await self._append_audit_log(
+                    event,
+                    actor_id=actor_id,
+                    actor_email=actor_email,
+                    actor_role=actor_role,
+                )
+        except IntegrityError:
+            logger.debug(
+                "Concurrent duplicate event %s with idempotency_key=%s",
+                event.event_type,
+                event.idempotency_key,
+            )
+            return EventPublishResult(
+                event_type=event.event_type,
+                idempotency_key=event.idempotency_key,
+                correlation_id=event.correlation_id,
+                deduplicated=True,
+                audit_log_id=None,
+                cascaded_events=[],
+            )
         await self._notify_subscribers(event)
 
         cascaded: list[str] = []

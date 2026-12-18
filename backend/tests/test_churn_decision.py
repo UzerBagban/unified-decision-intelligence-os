@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -218,7 +219,7 @@ def test_treeshap_attributions_and_in_memory_cache_roundtrip(
     assert cache.get_calls == 1
     assert cache.set_calls == 1
 
-    cache_key = build_shap_cache_key("tenant-1", "acct-900", "v1.0.0")
+    cache_key = build_shap_cache_key("tenant-1", "acct-900", "v1.0.0", features=account.features)
     assert cache.get(cache_key) is not None
 
     # Second call for same tenant+account+version must hit cache without recomputing.
@@ -306,3 +307,53 @@ def test_in_memory_cache_delete_clear_and_validation() -> None:
 
     with pytest.raises(ValueError, match="positive"):
         InMemoryCache(default_ttl_seconds=0)
+
+
+def test_shap_cache_key_tracks_features_and_recourse_preserves_high_discount(
+    tmp_path: Path,
+) -> None:
+    """TreeSHAP cache keys vary with feature values and untouched discount_pct > 35 stays intact."""
+    from app.engines.churn_decision import build_shap_cache_key, snapshot_to_churn_input
+    from app.repositories.olap import AccountSnapshot
+
+    feat_a = _high_risk_features()
+    feat_b = feat_a.model_copy(update={"discount_pct": 42.0})
+    assert build_shap_cache_key("t1", "a1", "v1.0.0", features=feat_a) != build_shap_cache_key(
+        "t1", "a1", "v1.0.0", features=feat_b
+    )
+
+    artifact = train_and_save_churn_model(tmp_path, version="v1.0.0", n_samples=160, random_state=7)
+    engine = ChurnDecisionEngine(artifact=artifact)
+    acct_high_discount = ChurnAccountInput(
+        tenant_id="t1",
+        account_id="a1",
+        account_name="High Discount Co",
+        arr=100_000.0,
+        features=feat_b,
+    )
+    recourse = engine.recommend_recourse(acct_high_discount, target_prob=0.30)
+    discount_actions = [a for a in recourse.recommended_actions if a.feature == "discount_pct"]
+    if not discount_actions:
+        assert recourse.counterfactual_features.discount_pct == pytest.approx(42.0)
+
+    zero_usage = AccountSnapshot(
+        tenant_id="t1",
+        account_id="a-zero",
+        account_name="Zero Usage Co",
+        snapshot_date=date(2026, 11, 1),
+        region="na",
+        channel="direct",
+        segment="enterprise",
+        plan_tier="scale",
+        arr=50_000.0,
+        churn_probability=0.75,
+        saveability=0.65,
+        expected_save_value=24_375.0,
+        usage_score=0.0,
+        tenure_months=10,
+        seats=5,
+        discount_pct=10.0,
+    )
+    converted = snapshot_to_churn_input(zero_usage)
+    assert converted.features.seat_utilization_pct == pytest.approx(0.0)
+    assert converted.saveability == pytest.approx(0.65)

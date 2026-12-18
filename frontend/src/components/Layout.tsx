@@ -42,6 +42,7 @@ export function Layout({ children }: LayoutProps) {
     user,
     isAuthenticated,
     isAuthLoading,
+    isDemoAuthEnabled,
     authError,
     dateRange,
     setDateRange,
@@ -146,25 +147,32 @@ export function Layout({ children }: LayoutProps) {
             </fieldset>
 
             <div className="udios-user-controls">
-              <div className="udios-role-switcher">
-                <label htmlFor="demo-role-select" className="udios-sr-only">
-                  Switch demo role
-                </label>
-                <select
-                  id="demo-role-select"
-                  className="udios-select udios-select--compact"
-                  value={user?.role ?? 'Analyst'}
-                  onChange={handleRoleChange}
-                  disabled={isAuthLoading}
-                  aria-label="Active workspace role"
-                >
-                  {DEMO_ROLES.map((role) => (
-                    <option key={role} value={role}>
-                      Role: {role}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {isDemoAuthEnabled ? (
+                <div className="udios-role-switcher">
+                  <label htmlFor="demo-role-select" className="udios-sr-only">
+                    Switch demo role
+                  </label>
+                  <select
+                    id="demo-role-select"
+                    className="udios-select udios-select--compact"
+                    value={user?.role ?? ''}
+                    onChange={handleRoleChange}
+                    disabled={isAuthLoading}
+                    aria-label="Active workspace role"
+                  >
+                    {!user ? (
+                      <option value="" disabled>
+                        Select demo role...
+                      </option>
+                    ) : null}
+                    {DEMO_ROLES.map((role) => (
+                      <option key={role} value={role}>
+                        Role: {role}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
 
               {isAuthenticated && user ? (
                 <div className="udios-user-badge" aria-live="polite">

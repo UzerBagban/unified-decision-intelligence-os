@@ -21,6 +21,7 @@ export interface WorkspaceContextValue {
   token: string | null;
   isAuthenticated: boolean;
   isAuthLoading: boolean;
+  isDemoAuthEnabled: boolean;
   authError: string | null;
   dateRange: DateRange;
   setDateRange: (range: DateRange) => void;
@@ -38,11 +39,14 @@ export interface WorkspaceContextValue {
 const TOKEN_STORAGE_KEY = 'udios_auth_token';
 const USER_STORAGE_KEY = 'udios_auth_user';
 
-const DEMO_USERS_BY_ROLE: Record<Role, { email: string; password: string }> = {
-  Viewer: { email: 'viewer@udios.local', password: 'UdiosDemo!2026' },
-  Analyst: { email: 'analyst@udios.local', password: 'UdiosDemo!2026' },
-  CSM: { email: 'csm@udios.local', password: 'UdiosDemo!2026' },
-  Admin: { email: 'admin@udios.local', password: 'UdiosDemo!2026' },
+const IS_DEMO_AUTH_ENABLED =
+  import.meta.env.VITE_ENABLE_DEMO_AUTH === 'true' || Boolean(import.meta.env.DEV);
+
+const DEMO_EMAILS_BY_ROLE: Record<Role, string> = {
+  Viewer: 'viewer@udios.local',
+  Analyst: 'analyst@udios.local',
+  CSM: 'csm@udios.local',
+  Admin: 'admin@udios.local',
 };
 
 function formatIsoDate(date: Date): string {
@@ -210,8 +214,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const switchDemoRole = useCallback(
     async (role: Role): Promise<void> => {
-      const creds = DEMO_USERS_BY_ROLE[role];
-      await login({ email: creds.email, password: creds.password });
+      if (!IS_DEMO_AUTH_ENABLED) {
+        const msg = 'Demo persona switching is disabled in this environment.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      const demoPassword =
+        typeof import.meta.env.VITE_DEMO_PASSWORD === 'string'
+          ? import.meta.env.VITE_DEMO_PASSWORD
+          : '';
+      if (!demoPassword) {
+        const msg =
+          'Demo quick-switch requires VITE_DEMO_PASSWORD to be configured, or sign in via email/password.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      await login({ email: DEMO_EMAILS_BY_ROLE[role], password: demoPassword });
     },
     [login],
   );
@@ -265,6 +283,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       token,
       isAuthenticated: Boolean(token && user),
       isAuthLoading,
+      isDemoAuthEnabled: IS_DEMO_AUTH_ENABLED,
       authError,
       dateRange,
       setDateRange,

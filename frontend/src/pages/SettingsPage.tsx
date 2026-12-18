@@ -82,8 +82,10 @@ function formatTimestamp(iso: string | null): string {
 export function SettingsPage() {
   const {
     user,
+    token,
     isAuthenticated,
     isAuthLoading,
+    isDemoAuthEnabled,
     authError,
     dateRange,
     login,
@@ -154,7 +156,7 @@ export function SettingsPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, connectorsRefreshTick]);
+  }, [isAuthenticated, user?.tenant_id, token, connectorsRefreshTick]);
 
   async function handleLoginSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -191,10 +193,20 @@ export function SettingsPage() {
       setCreateError('Connector name is required.');
       return;
     }
+    if (newType === 'rest' && !newEndpoint.trim()) {
+      setCreateError('Endpoint URL is required for REST connectors.');
+      return;
+    }
 
     setIsCreatingConnector(true);
     try {
-      const configJson = newEndpoint.trim() ? { source_uri: newEndpoint.trim() } : {};
+      const trimmedEndpoint = newEndpoint.trim();
+      const configJson =
+        newType === 'rest'
+          ? { url: trimmedEndpoint }
+          : trimmedEndpoint
+            ? { source_uri: trimmedEndpoint }
+            : {};
       const created = await apiClient.connectors.create({
         name: newName.trim(),
         connector_type: newType,
@@ -242,10 +254,6 @@ export function SettingsPage() {
           inspect global detection thresholds.
         </p>
       </header>
-
-      <div aria-live="polite" className="udios-sr-only">
-        {liveStatus}
-      </div>
 
       {liveStatus ? (
         <div
@@ -311,37 +319,39 @@ export function SettingsPage() {
           )}
         </div>
 
-        {/* One-click Demo Persona Switcher */}
-        <div
-          style={{
-            padding: '0.875rem',
-            borderRadius: 'var(--udios-radius-md)',
-            backgroundColor: 'var(--udios-surface-subtle)',
-            border: '1px solid var(--udios-border-subtle)',
-            marginBottom: '1.25rem',
-          }}
-        >
-          <div style={{ fontSize: '0.8125rem', fontWeight: 600, marginBottom: '0.5rem' }}>
-            One-Click Demo Persona Switcher
+        {/* One-click Demo Persona Switcher (dev/demo mode only) */}
+        {isDemoAuthEnabled ? (
+          <div
+            style={{
+              padding: '0.875rem',
+              borderRadius: 'var(--udios-radius-md)',
+              backgroundColor: 'var(--udios-surface-subtle)',
+              border: '1px solid var(--udios-border-subtle)',
+              marginBottom: '1.25rem',
+            }}
+          >
+            <div style={{ fontSize: '0.8125rem', fontWeight: 600, marginBottom: '0.5rem' }}>
+              One-Click Demo Persona Switcher
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+              {ROLES.map((role) => {
+                const isCurrent = user?.role === role;
+                return (
+                  <button
+                    key={role}
+                    type="button"
+                    className={`udios-btn ${isCurrent ? 'udios-btn--primary' : 'udios-btn--secondary'}`}
+                    disabled={isAuthLoading}
+                    onClick={() => void handleSwitchRole(role)}
+                    aria-pressed={isCurrent}
+                  >
+                    <span>{role}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-            {ROLES.map((role) => {
-              const isCurrent = user?.role === role;
-              return (
-                <button
-                  key={role}
-                  type="button"
-                  className={`udios-btn ${isCurrent ? 'udios-btn--primary' : 'udios-btn--secondary'}`}
-                  disabled={isAuthLoading}
-                  onClick={() => void handleSwitchRole(role)}
-                  aria-pressed={isCurrent}
-                >
-                  <span>{role}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        ) : null}
 
         {/* Standard Email / Password Login Form */}
         <form
@@ -637,16 +647,21 @@ export function SettingsPage() {
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                     <label htmlFor="conn-endpoint" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
-                      Source URI / Table (optional)
+                      {newType === 'rest' ? 'Endpoint URL (required)' : 'Source URI / Table (optional)'}
                     </label>
                     <input
                       id="conn-endpoint"
                       type="text"
                       className="udios-input"
-                      placeholder="https://api.example.com/metrics"
+                      placeholder={
+                        newType === 'rest'
+                          ? 'https://api.example.com/metrics'
+                          : 'schema.table or s3://bucket/data.csv'
+                      }
                       value={newEndpoint}
                       onChange={(e) => setNewEndpoint(e.target.value)}
                       disabled={!isAdmin || isCreatingConnector}
+                      required={newType === 'rest'}
                     />
                   </div>
                 </div>

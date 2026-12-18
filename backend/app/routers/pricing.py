@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -177,6 +178,39 @@ async def create_pricing_override(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Cross-tenant GuardrailRule reference is forbidden.",
             )
+        if not rule.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"GuardrailRule {cleaned_rule_id!r} is inactive.",
+            )
+
+    # Recompute/enforce authoritative floor and projected margin server-side.
+    authoritative_floor = payload.cost_floor
+    if rule is not None:
+        authoritative_floor = max(authoritative_floor, float(rule.cost_floor))
+    if payload.sku_id is not None and payload.sku_id.strip():
+        target_sku = payload.sku_id.strip()
+        sku_records = await asyncio.to_thread(
+            olap_repo.get_sku_channel_records,
+            current_user.tenant_id,
+            rule.channel if rule is not None else None,
+        )
+        matched_skus = [rec for rec in sku_records if rec.sku_id == target_sku]
+        if matched_skus:
+            authoritative_floor = max(
+                authoritative_floor,
+                max(rec.cost_floor for rec in matched_skus),
+            )
+
+    if payload.proposed_price > 0.0:
+        authoritative_margin = round(
+            ((payload.proposed_price - authoritative_floor) / payload.proposed_price) * 100.0,
+            4,
+        )
+    elif authoritative_floor > 0.0:
+        authoritative_margin = -100.0
+    else:
+        authoritative_margin = 0.0
 
     try:
         result = await pricing_engine.create_override_request(
@@ -185,8 +219,8 @@ async def create_pricing_override(
             account_id=payload.account_id,
             current_price=payload.current_price,
             proposed_price=payload.proposed_price,
-            cost_floor=payload.cost_floor,
-            projected_margin_pct=payload.projected_margin_pct,
+            cost_floor=authoritative_floor,
+            projected_margin_pct=authoritative_margin,
             rationale=payload.rationale,
             rule_id=cleaned_rule_id,
             sku_id=payload.sku_id,
@@ -201,15 +235,17 @@ async def create_pricing_override(
             detail=str(exc),
         ) from exc
 
-    floor_breached = payload.proposed_price < payload.cost_floor
+    floor_breached = result.proposed_price < result.cost_floor
     margin_breached = (
-        rule is not None and payload.projected_margin_pct < rule.min_gross_margin_pct
-    ) or (rule is not None and payload.proposed_price < float(rule.cost_floor))
+        rule is not None and result.projected_margin_pct < rule.min_gross_margin_pct
+    ) or (rule is not None and result.proposed_price < float(rule.cost_floor))
 
     if floor_breached or margin_breached:
         channel = rule.channel if rule is not None else "direct"
         if rule is None:
-            acct = olap_repo.get_account_by_id(current_user.tenant_id, result.account_id)
+            acct = await asyncio.to_thread(
+                olap_repo.get_account_by_id, current_user.tenant_id, result.account_id
+            )
             if acct is not None and acct.channel:
                 channel = acct.channel
 

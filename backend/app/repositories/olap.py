@@ -150,6 +150,10 @@ class OLAPRepository(Protocol):
         """Create analytical tables and indexes if they do not exist."""
         ...
 
+    def upsert_kpi_facts(self, records: Sequence[KPIFactRecord]) -> None:
+        """Insert or replace daily KPI fact records."""
+        ...
+
     def get_kpi_series(
         self,
         tenant_id: str,
@@ -262,7 +266,22 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     """,
 )
 
-_SQL_KPI_SERIES = """
+_RATIO_METRICS: frozenset[str] = frozenset({"gross_margin_pct", "net_revenue_retention"})
+
+
+def _is_ratio_metric(metric_name: str) -> bool:
+    """Return True when a metric represents a percentage/rate and must be averaged across slices."""
+    normalized = metric_name.strip().lower()
+    return (
+        normalized in _RATIO_METRICS
+        or normalized.endswith("_pct")
+        or normalized.endswith("_rate")
+        or normalized.endswith("_ratio")
+        or "retention" in normalized
+    )
+
+
+_SQL_KPI_SERIES_SUM = """
 SELECT
     metric_date,
     metric_name,
@@ -281,7 +300,26 @@ GROUP BY metric_date, metric_name
 ORDER BY metric_date ASC
 """
 
-_SQL_DIMENSIONAL_PARETO = """
+_SQL_KPI_SERIES_AVG = """
+SELECT
+    metric_date,
+    metric_name,
+    AVG(metric_value) AS total_value,
+    COUNT(*) AS sample_count
+FROM kpi_fact_daily
+WHERE tenant_id = ?
+  AND metric_name = ?
+  AND metric_date >= ?
+  AND metric_date <= ?
+  AND (CAST(? AS VARCHAR) IS NULL OR region = CAST(? AS VARCHAR))
+  AND (CAST(? AS VARCHAR) IS NULL OR channel = CAST(? AS VARCHAR))
+  AND (CAST(? AS VARCHAR) IS NULL OR segment = CAST(? AS VARCHAR))
+  AND (CAST(? AS VARCHAR) IS NULL OR plan_tier = CAST(? AS VARCHAR))
+GROUP BY metric_date, metric_name
+ORDER BY metric_date ASC
+"""
+
+_SQL_DIMENSIONAL_PARETO_SUM = """
 WITH daily_by_dim AS (
     SELECT
         CASE CAST(? AS VARCHAR)
@@ -292,6 +330,34 @@ WITH daily_by_dim AS (
         END AS dimension_value,
         metric_date,
         SUM(metric_value) AS day_value
+    FROM kpi_fact_daily
+    WHERE tenant_id = ?
+      AND metric_name = ?
+      AND (metric_date = ? OR (metric_date >= ? AND metric_date <= ?))
+    GROUP BY 1, metric_date
+)
+SELECT
+    dimension_value,
+    COALESCE(SUM(CASE WHEN metric_date = ? THEN day_value ELSE 0.0 END), 0.0) AS current_value,
+    COALESCE(
+        AVG(CASE WHEN metric_date >= ? AND metric_date <= ? THEN day_value END),
+        0.0
+    ) AS baseline_value
+FROM daily_by_dim
+GROUP BY dimension_value
+"""
+
+_SQL_DIMENSIONAL_PARETO_AVG = """
+WITH daily_by_dim AS (
+    SELECT
+        CASE CAST(? AS VARCHAR)
+            WHEN 'region' THEN region
+            WHEN 'channel' THEN channel
+            WHEN 'segment' THEN segment
+            WHEN 'plan_tier' THEN plan_tier
+        END AS dimension_value,
+        metric_date,
+        AVG(metric_value) AS day_value
     FROM kpi_fact_daily
     WHERE tenant_id = ?
       AND metric_name = ?
@@ -407,7 +473,6 @@ WITH latest_accounts AS (
         saveability
     FROM account_feature_snapshots
     WHERE tenant_id = ?
-      AND snapshot_date >= ?
       AND snapshot_date <= ?
     QUALIFY ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY snapshot_date DESC) = 1
 )
@@ -621,8 +686,9 @@ class DuckDBOLAPRepository:
             plan_tier_val,
             plan_tier_val,
         )
+        series_sql = _SQL_KPI_SERIES_AVG if _is_ratio_metric(metric_name) else _SQL_KPI_SERIES_SUM
         with self._lock:
-            rows = self._conn.execute(_SQL_KPI_SERIES, params).fetchall()
+            rows = self._conn.execute(series_sql, params).fetchall()
 
         points: list[KPISeriesPoint] = []
         for row in rows:
@@ -663,8 +729,13 @@ class DuckDBOLAPRepository:
             baseline_start,
             baseline_end,
         )
+        pareto_sql = (
+            _SQL_DIMENSIONAL_PARETO_AVG
+            if _is_ratio_metric(metric_name)
+            else _SQL_DIMENSIONAL_PARETO_SUM
+        )
         with self._lock:
-            rows = self._conn.execute(_SQL_DIMENSIONAL_PARETO, params).fetchall()
+            rows = self._conn.execute(pareto_sql, params).fetchall()
 
         raw_entries: list[tuple[str, float, float, float]] = []
         for row in rows:
@@ -772,7 +843,7 @@ class DuckDBOLAPRepository:
             ).fetchone()
             acct_row = self._conn.execute(
                 _SQL_OVERVIEW_ACCOUNTS,
-                (validated_tenant, start_date, end_date, _AT_RISK_CHURN_THRESHOLD),
+                (validated_tenant, end_date, _AT_RISK_CHURN_THRESHOLD),
             ).fetchone()
             pricing_row = self._conn.execute(
                 _SQL_OVERVIEW_PRICING, (validated_tenant, end_date)

@@ -54,6 +54,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     created_olap = False
     olap_repo = getattr(app.state, "olap_repo", None)
     if not isinstance(olap_repo, OLAPRepository):
+        if settings.olap_engine == "clickhouse":
+            raise NotImplementedError(
+                "ClickHouse OLAPRepository is not implemented; configure OLAP_ENGINE=duckdb."
+            )
         olap_repo = DuckDBOLAPRepository(db_path=settings.olap_db_path)
         olap_repo.ensure_schema()
         app.state.olap_repo = olap_repo

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from app.core.cache import InMemoryCache
 from app.core.config import Settings
@@ -43,6 +44,13 @@ def api_client(tmp_path: Path) -> Generator[TestClient, None, None]:
     import asyncio
 
     db_manager = DatabaseManager("sqlite:///:memory:")
+
+    @event.listens_for(db_manager.engine.sync_engine, "connect")
+    def _enable_sqlite_fk(dbapi_conn: object, _record: object) -> None:
+        cursor = dbapi_conn.cursor()  # type: ignore[attr-defined]
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     olap_repo = DuckDBOLAPRepository(db_path=":memory:")
     olap_repo.ensure_schema()
 
@@ -73,6 +81,7 @@ def api_client(tmp_path: Path) -> Generator[TestClient, None, None]:
                 is_active=True,
             )
             session.add(tenant)
+            await session.flush()
 
             users = [
                 User(
@@ -113,6 +122,7 @@ def api_client(tmp_path: Path) -> Generator[TestClient, None, None]:
                 ),
             ]
             session.add_all(users)
+            await session.flush()
 
             rule = GuardrailRule(
                 id=rule_id,
@@ -643,3 +653,234 @@ def test_connectors_ssrf_and_rbac(api_client: TestClient) -> None:
     )
     assert synced.status_code == 200
     assert synced.json()["status"] == "success"
+
+    # Disabled connector sync fails with 422; CSV inline sync ingests records
+    disabled_conn = api_client.post(
+        "/api/connectors",
+        json={
+            "name": "Paused CSV Feed",
+            "connector_type": "csv",
+            "config_json": {"records": []},
+            "is_enabled": False,
+        },
+        headers=_auth_headers(admin_token),
+    )
+    assert disabled_conn.status_code == 201
+    assert (
+        api_client.post(
+            f"/api/connectors/{disabled_conn.json()['id']}/sync",
+            headers=_auth_headers(analyst_token),
+        ).status_code
+        == 422
+    )
+
+    csv_conn = api_client.post(
+        "/api/connectors",
+        json={
+            "name": "Active CSV Feed",
+            "connector_type": "csv",
+            "config_json": {
+                "csv_content": (
+                    "metric_date,metric_name,metric_value,region,channel,segment,plan_tier\n"
+                    f"{date.today().isoformat()},daily_revenue,42000,na,direct,enterprise,enterprise\n"
+                )
+            },
+            "is_enabled": True,
+        },
+        headers=_auth_headers(admin_token),
+    )
+    assert csv_conn.status_code == 201
+    csv_sync = api_client.post(
+        f"/api/connectors/{csv_conn.json()['id']}/sync",
+        headers=_auth_headers(analyst_token),
+    )
+    assert csv_sync.status_code == 200
+    assert csv_sync.json()["records_processed"] == 1
+
+
+def test_cross_tenant_isolation_fk_and_server_override_recompute(
+    tmp_path: Path,
+) -> None:
+    """Verify FK enforcement, server-side override recomputation, and tenant isolation."""
+    import asyncio
+
+    db_manager = DatabaseManager("sqlite:///:memory:")
+
+    @event.listens_for(db_manager.engine.sync_engine, "connect")
+    def _enable_sqlite_fk(dbapi_conn: object, _record: object) -> None:
+        cursor = dbapi_conn.cursor()  # type: ignore[attr-defined]
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    olap_repo = DuckDBOLAPRepository(db_path=":memory:")
+    olap_repo.ensure_schema()
+
+    async def _seed_two_tenants() -> None:
+        async with db_manager.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with db_manager.session_factory() as session:
+            session.add_all(
+                [
+                    Tenant(id="t-alpha", name="Alpha", slug="alpha", is_active=True),
+                    Tenant(id="t-beta", name="Beta", slug="beta", is_active=True),
+                    Tenant(id="t-inactive", name="Inactive", slug="inactive", is_active=False),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    User(
+                        id="u-alpha-admin",
+                        tenant_id="t-alpha",
+                        email="admin@alpha.test",
+                        full_name="Alpha Admin",
+                        password_hash=hash_password(USER_PASSWORD),
+                        role=Role.Admin.value,
+                        is_active=True,
+                    ),
+                    User(
+                        id="u-beta-admin",
+                        tenant_id="t-beta",
+                        email="admin@beta.test",
+                        full_name="Beta Admin",
+                        password_hash=hash_password(USER_PASSWORD),
+                        role=Role.Admin.value,
+                        is_active=True,
+                    ),
+                    User(
+                        id="u-inactive-admin",
+                        tenant_id="t-inactive",
+                        email="admin@inactive.test",
+                        full_name="Inactive Admin",
+                        password_hash=hash_password(USER_PASSWORD),
+                        role=Role.Admin.value,
+                        is_active=True,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add(
+                GuardrailRule(
+                    id="rule-alpha-1",
+                    tenant_id="t-alpha",
+                    name="Alpha Floor",
+                    channel="partner",
+                    segment="enterprise",
+                    plan_tier="enterprise",
+                    min_gross_margin_pct=25.0,
+                    max_discount_pct=20.0,
+                    cost_floor=Decimal("60.0000"),
+                    requires_approval=True,
+                    is_active=True,
+                    created_by="u-alpha-admin",
+                )
+            )
+            await session.commit()
+
+    asyncio.run(_seed_two_tenants())
+    olap_repo.upsert_account_snapshots(
+        [
+            AccountSnapshot(
+                tenant_id="t-alpha",
+                account_id="acct-alpha-1",
+                account_name="Alpha Co",
+                snapshot_date=date.today(),
+                region="na",
+                channel="partner",
+                segment="enterprise",
+                plan_tier="enterprise",
+                arr=100_000.0,
+                churn_probability=0.75,
+                saveability=0.7,
+                expected_save_value=52_500.0,
+                usage_score=40.0,
+                tenure_months=12,
+                seats=20,
+                discount_pct=10.0,
+            )
+        ]
+    )
+
+    app = create_app(
+        Settings(
+            app_env="testing",
+            database_url="sqlite:///:memory:",
+            olap_db_path=":memory:",
+            model_registry_dir=str(tmp_path / "empty-models"),
+        )
+    )
+    app.state.db_manager = db_manager
+    app.state.olap_repo = olap_repo
+    app.state.cache = InMemoryCache()
+    app.state.kpi_engine = KPIAnomalyEngine(olap_repo=olap_repo, cache=app.state.cache)
+    app.state.pricing_engine = PricingGuardrailEngine()
+
+    try:
+        with TestClient(app) as client:
+            # Inactive tenant login rejected with 401
+            assert (
+                client.post(
+                    "/api/auth/login",
+                    json={"email": "admin@inactive.test", "password": USER_PASSWORD},
+                ).status_code
+                == 401
+            )
+
+            alpha_tok = client.post(
+                "/api/auth/login",
+                json={"email": "admin@alpha.test", "password": USER_PASSWORD},
+            ).json()["access_token"]
+            beta_tok = client.post(
+                "/api/auth/login",
+                json={"email": "admin@beta.test", "password": USER_PASSWORD},
+            ).json()["access_token"]
+
+            # Invalid or cross-tenant assigned_to returns 422 instead of 500 IntegrityError
+            bad_inv = client.post(
+                "/api/churn/interventions",
+                json={
+                    "account_id": "acct-alpha-1",
+                    "playbook_name": "Executive Sponsor Check-In",
+                    "assigned_to": "u-beta-admin",
+                },
+                headers=_auth_headers(alpha_tok),
+            )
+            assert bad_inv.status_code == 422
+
+            # Server recomputes cost_floor & projected_margin_pct instead of trusting client claims
+            ov = client.post(
+                "/api/pricing/overrides",
+                json={
+                    "account_id": "acct-alpha-1",
+                    "rule_id": "rule-alpha-1",
+                    "current_price": 100.0,
+                    "proposed_price": 50.0,
+                    "cost_floor": 5.0,
+                    "projected_margin_pct": 90.0,
+                    "rationale": "Attempted under-reported floor",
+                },
+                headers=_auth_headers(alpha_tok),
+            )
+            assert ov.status_code == 201
+            assert float(ov.json()["cost_floor"]) == pytest.approx(60.0)
+            assert float(ov.json()["projected_margin_pct"]) == pytest.approx(-20.0)
+
+            # Cross-tenant access checks
+            assert (
+                client.get(
+                    "/api/churn/accounts/acct-alpha-1",
+                    headers=_auth_headers(beta_tok),
+                ).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    f"/api/pricing/approvals/{ov.json()['id']}/decision",
+                    json={"decision": "approved", "review_note": "Cross-tenant"},
+                    headers=_auth_headers(beta_tok),
+                ).status_code
+                == 403
+            )
+    finally:
+        olap_repo.close()
+        asyncio.run(db_manager.dispose())

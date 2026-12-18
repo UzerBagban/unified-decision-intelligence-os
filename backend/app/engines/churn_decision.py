@@ -371,14 +371,86 @@ def _compute_file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build_shap_cache_key(tenant_id: str, account_id: str, model_version: str) -> str:
-    """Build the deterministic cache key scoped by tenant, account, and model version."""
+def build_shap_cache_key(
+    tenant_id: str,
+    account_id: str,
+    model_version: str,
+    features: ChurnFeatureVector | None = None,
+) -> str:
+    """Build the deterministic cache key scoped by tenant, account, model version, and features."""
     t_id = tenant_id.strip()
     a_id = account_id.strip()
     m_ver = _validate_version_segment(model_version)
     if not t_id or not a_id:
         raise InvalidFeatureInputError("tenant_id and account_id must be non-empty")
-    return f"churn:shap:{t_id}:{a_id}:{m_ver}"
+    if features is None:
+        return f"churn:shap:{t_id}:{a_id}:{m_ver}"
+    feature_digest = hashlib.sha256(features.model_dump_json().encode("utf-8")).hexdigest()[:12]
+    return f"churn:shap:{t_id}:{a_id}:{m_ver}:{feature_digest}"
+
+
+_SEGMENT_TO_COMPANY_SIZE: dict[str, str] = {
+    "enterprise": "enterprise",
+    "mid_market": "mid_market",
+    "midmarket": "mid_market",
+    "smb": "smb",
+    "startup": "smb",
+}
+_REGION_ALIASES: dict[str, str] = {
+    "na": "na",
+    "north_america": "na",
+    "emea": "emea",
+    "apac": "apac",
+    "latam": "latam",
+}
+
+
+def snapshot_to_churn_input(
+    snapshot: Any,
+    *,
+    category_mappings: Mapping[str, Mapping[str, int]] | None = None,
+) -> ChurnAccountInput:
+    """Convert an OLAP ``AccountSnapshot`` into a validated ``ChurnAccountInput`` consistently."""
+    mappings = category_mappings or DEFAULT_CATEGORY_MAPPINGS
+    industry_map = mappings.get("industry", DEFAULT_CATEGORY_MAPPINGS["industry"])
+    size_map = mappings.get("company_size", DEFAULT_CATEGORY_MAPPINGS["company_size"])
+    region_map = mappings.get("region", DEFAULT_CATEGORY_MAPPINGS["region"])
+
+    industry = "saas" if "saas" in industry_map else next(iter(industry_map))
+
+    raw_segment = str(snapshot.segment).strip().lower()
+    company_size = _SEGMENT_TO_COMPANY_SIZE.get(raw_segment, raw_segment)
+    if company_size not in size_map:
+        company_size = "mid_market" if "mid_market" in size_map else next(iter(size_map))
+
+    raw_region = str(snapshot.region).strip().lower()
+    region = _REGION_ALIASES.get(raw_region, raw_region)
+    if region not in region_map:
+        region = "na" if "na" in region_map else next(iter(region_map))
+
+    usage_pct = round(max(0.0, min(100.0, float(snapshot.usage_score))), 2)
+    support_hrs = round(max(1.0, min(72.0, 72.0 - usage_pct * 0.65)), 2)
+    onboarding_pct = round(max(0.0, min(100.0, usage_pct * 0.95)), 2)
+    discount_pct = round(max(0.0, min(100.0, float(snapshot.discount_pct))), 2)
+
+    features = ChurnFeatureVector(
+        industry=industry,
+        company_size=company_size,
+        region=region,
+        tenure_months=float(max(0, int(snapshot.tenure_months))),
+        support_response_hrs=support_hrs,
+        onboarding_completion_pct=onboarding_pct,
+        seat_utilization_pct=usage_pct,
+        discount_pct=discount_pct,
+    )
+    return ChurnAccountInput(
+        tenant_id=str(snapshot.tenant_id),
+        account_id=str(snapshot.account_id),
+        account_name=str(snapshot.account_name),
+        arr=float(snapshot.arr),
+        features=features,
+        saveability=float(snapshot.saveability),
+    )
 
 
 def estimate_saveability(features: ChurnFeatureVector) -> float:
@@ -891,7 +963,9 @@ class ChurnDecisionEngine:
             raise InvalidFeatureInputError("top_k must be positive")
 
         model_version = self.artifact.metadata.model_version
-        cache_key = build_shap_cache_key(account.tenant_id, account.account_id, model_version)
+        cache_key = build_shap_cache_key(
+            account.tenant_id, account.account_id, model_version, features=account.features
+        )
         cached = self._read_cached_explanation(cache_key)
         if cached is not None:
             return ChurnExplanation(
@@ -1115,14 +1189,7 @@ class ChurnDecisionEngine:
     def _generate_recourse_candidates(
         orig_actions: Mapping[str, float],
     ) -> list[tuple[float, float, float, float]]:
-        base_tuple = tuple(
-            _clamp(
-                orig_actions[feat],
-                ACTIONABLE_LEVER_BOUNDS[feat][0],
-                ACTIONABLE_LEVER_BOUNDS[feat][1],
-            )
-            for feat in ACTIONABLE_LEVER_FEATURES
-        )
+        base_tuple = tuple(float(orig_actions[feat]) for feat in ACTIONABLE_LEVER_FEATURES)
         seen: set[tuple[float, float, float, float]] = set()
 
         # 1-lever perturbations (fine resolution)

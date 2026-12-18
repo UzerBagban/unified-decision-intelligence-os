@@ -38,7 +38,7 @@ function formatTimestamp(iso: string): string {
 }
 
 export function PricingGuardrailsPage() {
-  const { user, isAuthenticated } = useWorkspace();
+  const { user, token, isAuthenticated } = useWorkspace();
   const isAdmin = user?.role === 'Admin';
 
   const [rules, setRules] = useState<GuardrailRuleResponse[]>([]);
@@ -118,7 +118,7 @@ export function PricingGuardrailsPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, refreshTick]);
+  }, [isAuthenticated, user?.tenant_id, token, refreshTick]);
 
   async function handleSimulate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -264,10 +264,6 @@ export function PricingGuardrailsPage() {
           override approvals with immutable audit trails.
         </p>
       </header>
-
-      <div aria-live="polite" className="udios-sr-only">
-        {liveAnnouncement}
-      </div>
 
       {liveAnnouncement ? (
         <div

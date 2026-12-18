@@ -6,11 +6,19 @@ import { EmptyState, ErrorState, LoadingState } from '../components/DataState';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { useWorkspace } from '../context/WorkspaceContext';
 
-type ModuleFilter = 'all' | 'pricing' | 'kpi' | 'churn' | 'connectors';
-type SeverityFilter = 'all' | 'info' | 'low' | 'medium' | 'high' | 'critical';
+type ModuleFilter = 'all' | 'pricing' | 'kpis' | 'churn' | 'connectors';
+type SeverityFilter = 'all' | 'info' | 'warning' | 'critical' | 'high' | 'medium' | 'low';
 
-const MODULE_OPTIONS: ModuleFilter[] = ['all', 'pricing', 'kpi', 'churn', 'connectors'];
-const SEVERITY_OPTIONS: SeverityFilter[] = ['all', 'info', 'low', 'medium', 'high', 'critical'];
+const MODULE_OPTIONS: ModuleFilter[] = ['all', 'pricing', 'kpis', 'churn', 'connectors'];
+const SEVERITY_OPTIONS: SeverityFilter[] = [
+  'all',
+  'info',
+  'warning',
+  'critical',
+  'high',
+  'medium',
+  'low',
+];
 
 function formatTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -28,7 +36,7 @@ function formatTimestamp(iso: string): string {
 }
 
 export function AuditLogPage() {
-  const { isAuthenticated, dateRange } = useWorkspace();
+  const { user, token, isAuthenticated, dateRange } = useWorkspace();
 
   const [moduleFilter, setModuleFilter] = useState<ModuleFilter>('all');
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
@@ -59,6 +67,10 @@ export function AuditLogPage() {
       .list({
         module: moduleFilter === 'all' ? undefined : moduleFilter,
         severity: severityFilter === 'all' ? undefined : severityFilter,
+        actor_email: actorEmailFilter.trim() || undefined,
+        correlation_id: correlationFilter.trim() || undefined,
+        start_date: applyDateRange ? dateRange.startDate : undefined,
+        end_date: applyDateRange ? dateRange.endDate : undefined,
         limit: 200,
       })
       .then((response) => {
@@ -85,7 +97,19 @@ export function AuditLogPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, moduleFilter, severityFilter, refreshTick]);
+  }, [
+    isAuthenticated,
+    user?.tenant_id,
+    token,
+    moduleFilter,
+    severityFilter,
+    actorEmailFilter,
+    correlationFilter,
+    applyDateRange,
+    dateRange.startDate,
+    dateRange.endDate,
+    refreshTick,
+  ]);
 
   const filteredEntries = useMemo(() => {
     const emailNeedle = actorEmailFilter.trim().toLowerCase();

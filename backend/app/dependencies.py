@@ -40,6 +40,10 @@ def get_olap_repo(request: Request) -> OLAPRepository:
     if isinstance(repo, OLAPRepository):
         return repo
     settings = get_settings()
+    if settings.olap_engine == "clickhouse":
+        raise NotImplementedError(
+            "ClickHouse OLAPRepository is not implemented; configure OLAP_ENGINE=duckdb."
+        )
     default_repo = DuckDBOLAPRepository(db_path=settings.olap_db_path)
     default_repo.ensure_schema()
     request.app.state.olap_repo = default_repo

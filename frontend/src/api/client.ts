@@ -784,12 +784,7 @@ export const apiClient = {
   },
 
   churn: {
-    getQueue(params?: {
-      limit?: number;
-      segment?: string;
-      region?: string;
-      plan_tier?: string;
-    }): Promise<ChurnQueueResponse> {
+    getQueue(params?: { limit?: number }): Promise<ChurnQueueResponse> {
       const qs = buildQuery(params);
       return requestJson(`/api/churn/queue${qs}`, {
         method: 'GET',
@@ -870,7 +865,10 @@ export const apiClient = {
     list(params?: {
       module?: string;
       severity?: string;
-      entity_id?: string;
+      actor_email?: string;
+      correlation_id?: string;
+      start_date?: string;
+      end_date?: string;
       limit?: number;
       offset?: number;
     }): Promise<AuditLogListResponse> {

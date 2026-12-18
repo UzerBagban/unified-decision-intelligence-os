@@ -613,3 +613,99 @@ def test_external_connection_and_file_backed_lifecycle(tmp_path: Path) -> None:
     assert len(owned_repo.get_accounts("tenant-a")) == 3
     owned_repo.close()
     assert db_file.exists()
+
+
+def test_ratio_metrics_use_avg_across_slices_and_overview_uses_latest_accounts(
+    repo: DuckDBOLAPRepository,
+) -> None:
+    """Ratio metrics average across slices and overview keeps older account snapshots."""
+    repo.upsert_kpi_facts(
+        [
+            KPIFactRecord(
+                tenant_id="tenant-ratio",
+                metric_date=date(2026, 11, 1),
+                metric_name="gross_margin_pct",
+                region="NA",
+                channel="direct",
+                segment="enterprise",
+                plan_tier="scale",
+                metric_value=70.0,
+            ),
+            KPIFactRecord(
+                tenant_id="tenant-ratio",
+                metric_date=date(2026, 11, 1),
+                metric_name="gross_margin_pct",
+                region="EMEA",
+                channel="partner",
+                segment="enterprise",
+                plan_tier="scale",
+                metric_value=50.0,
+            ),
+            KPIFactRecord(
+                tenant_id="tenant-ratio",
+                metric_date=date(2026, 11, 2),
+                metric_name="gross_margin_pct",
+                region="NA",
+                channel="direct",
+                segment="enterprise",
+                plan_tier="scale",
+                metric_value=68.0,
+            ),
+            KPIFactRecord(
+                tenant_id="tenant-ratio",
+                metric_date=date(2026, 11, 2),
+                metric_name="gross_margin_pct",
+                region="EMEA",
+                channel="partner",
+                segment="mid_market",
+                plan_tier="growth",
+                metric_value=48.0,
+            ),
+        ]
+    )
+    series = repo.get_kpi_series(
+        "tenant-ratio",
+        "gross_margin_pct",
+        date(2026, 11, 1),
+        date(2026, 11, 2),
+    )
+    assert [pt.value for pt in series] == [pytest.approx(60.0), pytest.approx(58.0)]
+
+    pareto = repo.get_dimensional_pareto(
+        tenant_id="tenant-ratio",
+        metric_name="gross_margin_pct",
+        dimension="segment",
+        target_date=date(2026, 11, 2),
+        baseline_start=date(2026, 11, 1),
+        baseline_end=date(2026, 11, 1),
+    )
+    by_seg = {c.dimension_value: c for c in pareto}
+    assert by_seg["enterprise"].baseline_value == pytest.approx(60.0)
+    assert by_seg["enterprise"].current_value == pytest.approx(68.0)
+
+    # Account snapshot captured 45 days before overview window still counts in overview.
+    repo.upsert_account_snapshots(
+        [
+            AccountSnapshot(
+                tenant_id="tenant-ratio",
+                account_id="acct-old",
+                account_name="Legacy Snapshot Co",
+                snapshot_date=date(2026, 9, 15),
+                region="NA",
+                channel="direct",
+                segment="enterprise",
+                plan_tier="scale",
+                arr=120_000.0,
+                churn_probability=0.5,
+                saveability=0.5,
+                expected_save_value=30_000.0,
+                usage_score=50.0,
+                tenure_months=12,
+                seats=10,
+                discount_pct=0.0,
+            )
+        ]
+    )
+    overview = repo.get_overview_metrics("tenant-ratio", date(2026, 11, 1), date(2026, 11, 2))
+    assert overview.total_accounts == 1
+    assert overview.total_arr == pytest.approx(120_000.0)

@@ -314,8 +314,10 @@ function mockAllPageApis(): void {
   vi.spyOn(apiClient.overview, 'get').mockResolvedValue(MOCK_OVERVIEW);
   vi.spyOn(apiClient.kpis, 'getSeries').mockResolvedValue(MOCK_KPI_SERIES);
   vi.spyOn(apiClient.kpis, 'getDrilldown').mockResolvedValue(MOCK_KPI_DRILLDOWN);
+  vi.spyOn(apiClient.kpis, 'listInvestigations').mockResolvedValue([]);
   vi.spyOn(apiClient.churn, 'getQueue').mockResolvedValue(MOCK_CHURN_QUEUE);
   vi.spyOn(apiClient.churn, 'getDetail').mockResolvedValue(MOCK_CHURN_DETAIL);
+  vi.spyOn(apiClient.churn, 'listInterventions').mockResolvedValue([]);
   vi.spyOn(apiClient.pricing, 'listRules').mockResolvedValue(MOCK_RULES);
   vi.spyOn(apiClient.pricing, 'listApprovals').mockResolvedValue(MOCK_APPROVALS);
   vi.spyOn(apiClient.audit, 'list').mockResolvedValue(MOCK_AUDIT);
@@ -483,5 +485,166 @@ describe('UDIOS 6-route SPA integration', () => {
 
     expect(await screen.findByRole('heading', { name: 'Executive Overview' })).toBeInTheDocument();
     expect(overviewSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends user_id (not email) on CS playbook assignment and retries failed drawer detail', async () => {
+    const createIntSpy = vi.spyOn(apiClient.churn, 'createIntervention').mockResolvedValue({
+      id: 'int-1',
+      tenant_id: 'tenant-demo',
+      account_id: 'acct-001',
+      assigned_to: 'user-admin-1',
+      created_by: 'user-admin-1',
+      playbook_name: 'Executive Sponsor Check-In',
+      status: 'assigned',
+      expected_save_value: 48600,
+      churn_probability: 0.68,
+      recommended_actions: {},
+      notes: 'Outreach note',
+      outcome: null,
+      completed_at: null,
+      correlation_id: 'corr-1',
+      created_at: '2026-12-16T00:00:00Z',
+      updated_at: '2026-12-16T00:00:00Z',
+    });
+    const detailSpy = vi
+      .spyOn(apiClient.churn, 'getDetail')
+      .mockRejectedValueOnce(new Error('SHAP timeout'))
+      .mockResolvedValueOnce(MOCK_CHURN_DETAIL);
+
+    render(
+      <MemoryRouter initialEntries={['/churn?account_id=acct-001']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('SHAP timeout');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Northwind Logistics' })).toBeInTheDocument();
+    });
+    expect(detailSpy).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Assign CS Playbook' }));
+    await waitFor(() => {
+      expect(createIntSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          account_id: 'acct-001',
+          assigned_to: 'user-admin-1',
+        }),
+      );
+    });
+  });
+
+  it('sends { url } for REST connectors and uses kpis/warning + server params in AuditLogPage', async () => {
+    const createConnSpy = vi.spyOn(apiClient.connectors, 'create').mockResolvedValue({
+      ...MOCK_CONNECTORS[0],
+      id: 'conn-rest-1',
+      name: 'Billing API',
+      connector_type: 'rest',
+      config_json: { url: 'https://api.example.com/metrics' },
+    });
+
+    const settingsRender = render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: 'Workspace Settings, RBAC & Connectors' });
+    fireEvent.change(screen.getByLabelText('Connector Name'), { target: { value: 'Billing API' } });
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'rest' } });
+    fireEvent.change(screen.getByLabelText('Endpoint URL (required)'), {
+      target: { value: 'https://api.example.com/metrics' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Connector' }));
+
+    await waitFor(() => {
+      expect(createConnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connector_type: 'rest',
+          config_json: { url: 'https://api.example.com/metrics' },
+        }),
+      );
+    });
+    settingsRender.unmount();
+
+    const auditSpy = vi.spyOn(apiClient.audit, 'list').mockResolvedValue(MOCK_AUDIT);
+    render(
+      <MemoryRouter initialEntries={['/audit']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: 'Immutable Audit Log & Cascade Trace' });
+    fireEvent.change(screen.getByLabelText('Module'), { target: { value: 'kpis' } });
+    fireEvent.change(screen.getByLabelText('Severity'), { target: { value: 'warning' } });
+    fireEvent.change(screen.getByLabelText('Actor Email'), {
+      target: { value: 'analyst@udios.local' },
+    });
+
+    await waitFor(() => {
+      expect(auditSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          module: 'kpis',
+          severity: 'warning',
+          actor_email: 'analyst@udios.local',
+        }),
+      );
+    });
+  });
+
+  it('infers metric from ?anomaly_id= and submits linked accounts/SKUs in KPI Investigation', async () => {
+    const seriesSpy = vi.spyOn(apiClient.kpis, 'getSeries').mockResolvedValue(MOCK_KPI_SERIES);
+    const createInvSpy = vi.spyOn(apiClient.kpis, 'createInvestigation').mockResolvedValue({
+      id: 'inv-1',
+      tenant_id: 'tenant-demo',
+      anomaly_id: 'anom-net_revenue_retention-2026-12-15',
+      kpi_name: 'net_revenue_retention',
+      title: 'NRR drop',
+      summary: null,
+      severity: 'high',
+      status: 'open',
+      dimension_slice: {},
+      affected_account_ids: ['acct-001'],
+      affected_sku_ids: ['sku-ml-02'],
+      created_by: 'user-admin-1',
+      assigned_to: null,
+      correlation_id: 'corr-1',
+      created_at: '2026-12-16T00:00:00Z',
+      updated_at: '2026-12-16T00:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/kpis?anomaly_id=anom-net_revenue_retention-2026-12-15']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: 'KPI Anomaly & Pareto Explorer' });
+    await waitFor(() => {
+      expect(seriesSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ metric_name: 'net_revenue_retention' }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Investigation' }));
+    fireEvent.change(screen.getByLabelText('Affected Account IDs (comma-separated, optional)'), {
+      target: { value: 'acct-001' },
+    });
+    fireEvent.change(screen.getByLabelText('Affected SKU IDs (comma-separated, optional)'), {
+      target: { value: 'sku-ml-02' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Investigation' }));
+
+    await waitFor(() => {
+      expect(createInvSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kpi_name: 'net_revenue_retention',
+          affected_account_ids: ['acct-001'],
+          affected_sku_ids: ['sku-ml-02'],
+        }),
+      );
+    });
   });
 });

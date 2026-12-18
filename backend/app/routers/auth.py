@@ -17,7 +17,7 @@ from app.core.security import (
     verify_password,
 )
 from app.dependencies import get_db_session
-from app.models.oltp import User
+from app.models.oltp import Tenant, User
 from app.schemas.api import LoginRequest, TokenResponse, UserProfileResponse
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -31,19 +31,32 @@ async def login(
 ) -> TokenResponse:
     """Verify email and Argon2 password against OLTP `users` and issue a signed JWT."""
     normalized_email = payload.email.strip().lower()
-    stmt = select(User).where(func.lower(User.email) == normalized_email)
-    if payload.tenant_id is not None:
+    stmt = (
+        select(User, Tenant)
+        .join(Tenant, User.tenant_id == Tenant.id)
+        .where(func.lower(User.email) == normalized_email)
+    )
+    if payload.tenant_id is not None and payload.tenant_id.strip():
         stmt = stmt.where(User.tenant_id == payload.tenant_id.strip())
 
     result = await session.execute(stmt)
-    candidates = list(result.scalars().all())
+    candidates = list(result.all())
 
-    matched_user: User | None = None
-    for candidate in candidates:
-        if candidate.is_active and verify_password(payload.password, candidate.password_hash):
-            matched_user = candidate
-            break
+    matched_users: list[User] = [
+        candidate
+        for candidate, tenant in candidates
+        if candidate.is_active
+        and tenant.is_active
+        and verify_password(payload.password, candidate.password_hash)
+    ]
 
+    if len(matched_users) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Multiple tenants match these credentials; please specify tenant_id.",
+        )
+
+    matched_user = matched_users[0] if matched_users else None
     if matched_user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -81,20 +94,28 @@ async def get_me(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> UserProfileResponse:
     """Return the authenticated user's profile scoped to their tenant."""
-    stmt = select(User).where(
-        User.id == current_user.user_id,
-        User.tenant_id == current_user.tenant_id,
+    stmt = (
+        select(User, Tenant)
+        .join(Tenant, User.tenant_id == Tenant.id)
+        .where(
+            User.id == current_user.user_id,
+            User.tenant_id == current_user.tenant_id,
+        )
     )
     result = await session.execute(stmt)
-    user = result.scalar_one_or_none()
-    if user is None:
-        return UserProfileResponse(
-            user_id=current_user.user_id,
-            tenant_id=current_user.tenant_id,
-            email=current_user.email,
-            full_name=current_user.email,
-            role=current_user.role,
-            is_active=True,
+    row = result.first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user or tenant no longer exists.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user, tenant = row
+    if not user.is_active or not tenant.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User or tenant account is inactive.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     return UserProfileResponse(

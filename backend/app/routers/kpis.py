@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import date, timedelta
 from typing import Annotated
@@ -13,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import CurrentUser, Role, require_roles
 from app.dependencies import get_db_session, get_kpi_engine, get_olap_repo
 from app.engines.kpi_anomaly import KPIAnomalyEngine, validate_dimension
-from app.models.oltp import AuditLog, Investigation
+from app.models.oltp import AuditLog, Investigation, User
 from app.repositories.olap import OLAPRepository
 from app.schemas.api import (
     InvestigationCreateRequest,
@@ -64,7 +65,8 @@ async def get_kpi_series(
     if plan_tier is not None and plan_tier.strip():
         dimension_filters["plan_tier"] = plan_tier.strip()
 
-    report = kpi_engine.detect_from_repository(
+    report = await asyncio.to_thread(
+        kpi_engine.detect_from_repository,
         tenant_id=current_user.tenant_id,
         metric_name=metric_name.strip(),
         start_date=effective_start,
@@ -172,6 +174,24 @@ async def create_investigation(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> InvestigationResponse:
     """Create a KPI anomaly investigation and append an immutable `AuditLog` record."""
+    cleaned_assigned_to: str | None = None
+    if payload.assigned_to is not None and payload.assigned_to.strip():
+        cleaned_assigned_to = payload.assigned_to.strip()
+        assignee = (
+            await session.execute(
+                select(User).where(
+                    User.id == cleaned_assigned_to,
+                    User.tenant_id == current_user.tenant_id,
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if assignee is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="assigned_to must reference an active user in the current tenant.",
+            )
+
     investigation_id = str(uuid.uuid4())
     corr_id = (
         payload.correlation_id.strip()
@@ -192,7 +212,7 @@ async def create_investigation(
         affected_account_ids=payload.affected_account_ids,
         affected_sku_ids=payload.affected_sku_ids,
         created_by=current_user.user_id,
-        assigned_to=payload.assigned_to,
+        assigned_to=cleaned_assigned_to,
         correlation_id=corr_id,
     )
 

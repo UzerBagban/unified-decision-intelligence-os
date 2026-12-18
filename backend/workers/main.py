@@ -17,12 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.database import DatabaseManager
 from app.engines.churn_decision import (
-    DEFAULT_CATEGORY_MAPPINGS,
     ChurnAccountInput,
     ChurnDecisionEngine,
-    ChurnFeatureVector,
+    snapshot_to_churn_input,
 )
-from app.engines.event_bus import AnomalyDetectedEvent, CrossModuleEventBus
+from app.engines.event_bus import (
+    AnomalyDetectedEvent,
+    ChurnRiskSpikedEvent,
+    CrossModuleEventBus,
+)
 from app.engines.kpi_anomaly import KPIAnomalyEngine
 from app.models.oltp import Tenant
 from app.repositories.olap import AccountSnapshot, DuckDBOLAPRepository
@@ -69,31 +72,7 @@ class WorkerRunResult(BaseModel):
 
 def _snapshot_to_churn_input(snapshot: AccountSnapshot) -> ChurnAccountInput:
     """Convert an OLAP ``AccountSnapshot`` into a validated ``ChurnAccountInput``."""
-    valid_sizes = DEFAULT_CATEGORY_MAPPINGS["company_size"]
-    valid_regions = DEFAULT_CATEGORY_MAPPINGS["region"]
-    company_size = snapshot.segment if snapshot.segment in valid_sizes else "mid_market"
-    region = snapshot.region if snapshot.region in valid_regions else "na"
-    usage = max(0.0, min(100.0, snapshot.usage_score))
-    support_hrs = max(1.0, min(72.0, round(72.0 - usage * 0.65, 2)))
-    onboarding_pct = max(0.0, min(100.0, round(usage * 0.95, 2)))
-    discount_pct = max(0.0, min(100.0, snapshot.discount_pct))
-
-    return ChurnAccountInput(
-        tenant_id=snapshot.tenant_id,
-        account_id=snapshot.account_id,
-        account_name=snapshot.account_name,
-        arr=snapshot.arr,
-        features=ChurnFeatureVector(
-            industry="saas",
-            company_size=company_size,
-            region=region,
-            tenure_months=float(snapshot.tenure_months),
-            support_response_hrs=support_hrs,
-            onboarding_completion_pct=onboarding_pct,
-            seat_utilization_pct=usage,
-            discount_pct=discount_pct,
-        ),
-    )
+    return snapshot_to_churn_input(snapshot)
 
 
 async def run_kpi_anomaly_scan(
@@ -167,6 +146,8 @@ async def run_churn_precompute(
     registry_dir: str | Path,
     model_version: str | None = None,
     snapshot_date: date | None = None,
+    event_bus: CrossModuleEventBus | None = None,
+    risk_threshold: float = 0.5,
 ) -> ChurnPrecomputeResult:
     """Score all tenant accounts with the verified churn model and update OLAP snapshots."""
     engine = ChurnDecisionEngine.from_registry(registry_dir, version=model_version)
@@ -180,7 +161,11 @@ async def run_churn_precompute(
             total_expected_save_value=0.0,
         )
 
-    inputs = [_snapshot_to_churn_input(snap) for snap in snapshots]
+    effective_snapshot_date = snapshot_date or date.today()
+    inputs = [
+        snapshot_to_churn_input(snap, category_mappings=engine.artifact.metadata.category_mappings)
+        for snap in snapshots
+    ]
     ranked = engine.rank_queue(inputs)
     by_id = {snap.account_id: snap for snap in snapshots}
     input_by_id = {inp.account_id: inp for inp in inputs}
@@ -188,11 +173,12 @@ async def run_churn_precompute(
     updated_snapshots: list[AccountSnapshot] = []
     at_risk = 0
     total_esv = 0.0
+    correlation_id = f"worker-churn-{uuid.uuid4().hex[:12]}"
 
     for item in ranked:
         orig = by_id[item.account_id]
         top_driver = orig.top_driver
-        if item.churn_probability >= 0.5:
+        if item.churn_probability >= risk_threshold:
             at_risk += 1
             explanation = engine.explain_account(input_by_id[item.account_id], top_k=1)
             if explanation.top_positive_drivers:
@@ -204,7 +190,7 @@ async def run_churn_precompute(
                 tenant_id=orig.tenant_id,
                 account_id=orig.account_id,
                 account_name=orig.account_name,
-                snapshot_date=snapshot_date or orig.snapshot_date,
+                snapshot_date=effective_snapshot_date,
                 region=orig.region,
                 channel=orig.channel,
                 segment=orig.segment,
@@ -220,6 +206,29 @@ async def run_churn_precompute(
                 top_driver=top_driver,
             )
         )
+
+        if (
+            event_bus is not None
+            and orig.churn_probability < risk_threshold <= item.churn_probability
+        ):
+            spike_event = ChurnRiskSpikedEvent(
+                tenant_id=tenant_id,
+                correlation_id=correlation_id,
+                idempotency_key=(
+                    f"worker-churn:{tenant_id}:{orig.account_id}:{effective_snapshot_date.isoformat()}"
+                ),
+                account_id=orig.account_id,
+                account_name=orig.account_name,
+                previous_probability=round(orig.churn_probability, 6),
+                new_probability=round(item.churn_probability, 6),
+                expected_save_value=round(item.expected_save_value, 2),
+                top_driver=top_driver,
+            )
+            await event_bus.publish(
+                spike_event,
+                actor_email="worker@udios.local",
+                actor_role="Admin",
+            )
 
     olap_repo.upsert_account_snapshots(updated_snapshots)
     return ChurnPrecomputeResult(
@@ -311,7 +320,9 @@ async def _execute_cycle(
         tenant_id=tenant.id,
         registry_dir=cfg.model_registry_dir,
         snapshot_date=reference_date,
+        event_bus=event_bus,
     )
+    await session.commit()
     return WorkerRunResult(
         tenant_id=tenant.id,
         tenant_slug=tenant.slug,
@@ -320,21 +331,62 @@ async def _execute_cycle(
     )
 
 
+async def run_all_active_tenants(
+    *,
+    settings: Settings | None = None,
+    lookback_days: int = 90,
+    reference_date: date | None = None,
+) -> list[WorkerRunResult]:
+    """Execute one worker cycle across all active tenants."""
+    cfg = settings or get_settings()
+    db_manager = DatabaseManager(cfg.database_url)
+    repo = DuckDBOLAPRepository(db_path=cfg.olap_db_path)
+    results: list[WorkerRunResult] = []
+    try:
+        repo.ensure_schema()
+        async with db_manager.session_factory() as session:
+            tenants = (
+                (await session.execute(select(Tenant).where(Tenant.is_active.is_(True))))
+                .scalars()
+                .all()
+            )
+            for tenant in tenants:
+                results.append(
+                    await _execute_cycle(
+                        session,
+                        repo,
+                        cfg=cfg,
+                        tenant_slug=tenant.slug,
+                        lookback_days=lookback_days,
+                        reference_date=reference_date,
+                    )
+                )
+        return results
+    finally:
+        repo.close()
+        await db_manager.dispose()
+
+
 def main() -> None:
     """CLI entrypoint: ``python -m workers.main``."""
     parser = argparse.ArgumentParser(description="Run UDIOS background workers once.")
-    parser.add_argument("--tenant-slug", default="acme-saas")
+    parser.add_argument("--tenant-slug", default=None)
+    parser.add_argument("--all-tenants", action="store_true")
     parser.add_argument("--lookback-days", type=int, default=90)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    result = asyncio.run(
-        run_once(
-            tenant_slug=args.tenant_slug,
-            lookback_days=args.lookback_days,
+    if args.all_tenants or args.tenant_slug is None:
+        results = asyncio.run(run_all_active_tenants(lookback_days=args.lookback_days))
+        logger.info("Worker run complete across %d active tenant(s).", len(results))
+    else:
+        result = asyncio.run(
+            run_once(
+                tenant_slug=args.tenant_slug,
+                lookback_days=args.lookback_days,
+            )
         )
-    )
-    logger.info("Worker run complete: %s", result.model_dump_json())
+        logger.info("Worker run complete: %s", result.model_dump_json())
 
 
 if __name__ == "__main__":

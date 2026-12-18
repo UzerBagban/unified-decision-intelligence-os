@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import warnings
 from collections.abc import Sequence
 from datetime import date
@@ -543,7 +544,8 @@ class KPIAnomalyEngine:
         if repo is None:
             raise ValueError("olap_repo must be configured for dimensional drill-down")
 
-        raw_contributors = repo.get_dimensional_pareto(
+        raw_contributors = await asyncio.to_thread(
+            repo.get_dimensional_pareto,
             tenant_id=validated_tenant,
             metric_name=validated_metric,
             dimension=canonical_dim,

@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import CurrentUser, Role
@@ -301,12 +301,22 @@ class PricingGuardrailEngine:
         if validated_floor < 0.0:
             raise ValueError("cost_floor must be non-negative.")
 
+        rule: GuardrailRule | None = None
         if cleaned_rule_id is not None:
             rule = await session.get(GuardrailRule, cleaned_rule_id)
             if rule is None:
                 raise ValueError(f"GuardrailRule {cleaned_rule_id!r} was not found.")
             if rule.tenant_id != actor.tenant_id:
                 raise PermissionError("Cross-tenant GuardrailRule reference is forbidden.")
+            if not rule.is_active:
+                raise ValueError(f"GuardrailRule {cleaned_rule_id!r} is inactive.")
+            if float(rule.cost_floor) > validated_floor:
+                validated_floor = float(rule.cost_floor)
+                validated_margin = (
+                    round(((validated_proposed - validated_floor) / validated_proposed) * 100.0, 4)
+                    if validated_proposed > 0.0
+                    else (-100.0 if validated_floor > 0.0 else 0.0)
+                )
 
         corr_id = (
             correlation_id.strip()
@@ -428,11 +438,29 @@ class PricingGuardrailEngine:
             else (approval_request.correlation_id or str(uuid.uuid4()))
         )
 
-        approval_request.status = decision
-        approval_request.reviewed_by = actor.user_id
-        approval_request.review_note = cleaned_note
-        approval_request.reviewed_at = decided_at
-        approval_request.correlation_id = corr_id
+        # Atomic compare-and-set prevents concurrent pending -> approved & rejected transitions.
+        cas_stmt = (
+            update(ApprovalRequest)
+            .where(
+                ApprovalRequest.id == cleaned_request_id,
+                ApprovalRequest.tenant_id == actor.tenant_id,
+                ApprovalRequest.status == "pending",
+            )
+            .values(
+                status=decision,
+                reviewed_by=actor.user_id,
+                review_note=cleaned_note,
+                reviewed_at=decided_at,
+                correlation_id=corr_id,
+            )
+        )
+        cas_result = await session.execute(cas_stmt)
+        if getattr(cas_result, "rowcount", 0) != 1:
+            raise ValueError(
+                f"ApprovalRequest {cleaned_request_id!r} was concurrently modified "
+                f"and is no longer in status 'pending'."
+            )
+        await session.refresh(approval_request)
 
         audit_id = str(uuid.uuid4())
         audit_entry = AuditLog(

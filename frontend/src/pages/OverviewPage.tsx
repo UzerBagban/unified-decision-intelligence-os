@@ -53,8 +53,15 @@ function resolveIncidentLink(item: IncidentFeedItem): { to: string; targetLabel:
       typeof meta.anomaly_id === 'string' && meta.anomaly_id.trim()
         ? meta.anomaly_id.trim()
         : item.entity_id;
+    const metricHint =
+      typeof meta.metric_name === 'string' && meta.metric_name.trim()
+        ? meta.metric_name.trim()
+        : typeof meta.kpi_name === 'string' && meta.kpi_name.trim()
+          ? meta.kpi_name.trim()
+          : '';
+    const metricSuffix = metricHint ? `&metric=${encodeURIComponent(metricHint)}` : '';
     return {
-      to: `/kpis?anomaly_id=${encodeURIComponent(anomalyId)}`,
+      to: `/kpis?anomaly_id=${encodeURIComponent(anomalyId)}${metricSuffix}`,
       targetLabel: 'Inspect in KPI Explorer',
     };
   }
@@ -96,7 +103,7 @@ function resolveIncidentLink(item: IncidentFeedItem): { to: string; targetLabel:
 }
 
 export function OverviewPage() {
-  const { isAuthenticated, isAuthLoading, dateRange } = useWorkspace();
+  const { user, token, isAuthenticated, isAuthLoading, dateRange } = useWorkspace();
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -144,7 +151,7 @@ export function OverviewPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, dateRange.startDate, dateRange.endDate, refreshTick]);
+  }, [isAuthenticated, user?.tenant_id, token, dateRange.startDate, dateRange.endDate, refreshTick]);
 
   if (isAuthLoading || (isAuthenticated && isLoading && !data)) {
     return <LoadingState message="Loading executive overview..." />;

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -22,12 +23,14 @@ import { apiClient } from '../api/client';
 import type {
   AllowedDimension,
   AnomalyPoint,
+  InvestigationResponse,
   InvestigationSeverity,
   KPIDrilldownResponse,
   KPISeriesResponse,
 } from '../api/types';
 import { EmptyState, ErrorState, LoadingState } from '../components/DataState';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { useDialogFocusTrap } from '../components/useDialogFocusTrap';
 import { useWorkspace } from '../context/WorkspaceContext';
 
 type KpiMetric = 'gross_margin_pct' | 'net_revenue_retention' | 'daily_revenue';
@@ -90,17 +93,49 @@ function AnomalyMarkerDot({ cx, cy, payload, index }: CustomDotProps) {
   );
 }
 
+function inferMetricFromAnomalyId(
+  anomalyId: string | null,
+  explicitMetric: string | null,
+): KpiMetric | null {
+  const candidates: string[] = [];
+  if (explicitMetric) {
+    candidates.push(explicitMetric);
+  }
+  if (anomalyId) {
+    candidates.push(anomalyId);
+  }
+  for (const text of candidates) {
+    for (const opt of METRIC_OPTIONS) {
+      if (text.includes(opt.value)) {
+        return opt.value;
+      }
+    }
+  }
+  return null;
+}
+
 export function KpiExplorerPage() {
   const {
     user,
+    token,
     isAuthenticated,
     isAuthLoading,
     dateRange,
     selectedAnomalyId,
     setAnomalyId,
   } = useWorkspace();
+  const [searchParams] = useSearchParams();
+  const explicitMetricParam = searchParams.get('metric');
 
-  const [metric, setMetric] = useState<KpiMetric>('gross_margin_pct');
+  const inferredMetric = inferMetricFromAnomalyId(selectedAnomalyId, explicitMetricParam);
+  const [manualMetricChoice, setManualMetricChoice] = useState<{
+    anomalyId: string | null;
+    metric: KpiMetric;
+  } | null>(null);
+  const metric: KpiMetric =
+    manualMetricChoice && manualMetricChoice.anomalyId === selectedAnomalyId
+      ? manualMetricChoice.metric
+      : (inferredMetric ?? 'gross_margin_pct');
   const [zThreshold, setZThreshold] = useState<number>(2.5);
   const [dimension, setDimension] = useState<AllowedDimension>('region');
   const [selectedTargetDate, setSelectedTargetDate] = useState<string | null>(null);
@@ -108,18 +143,24 @@ export function KpiExplorerPage() {
   const [seriesData, setSeriesData] = useState<KPISeriesResponse | null>(null);
   const [isSeriesLoading, setIsSeriesLoading] = useState<boolean>(false);
   const [seriesError, setSeriesError] = useState<string | null>(null);
+  const [scanAnnouncement, setScanAnnouncement] = useState<string>('');
 
   const [drilldownData, setDrilldownData] = useState<KPIDrilldownResponse | null>(null);
   const [isDrilldownLoading, setIsDrilldownLoading] = useState<boolean>(false);
   const [drilldownError, setDrilldownError] = useState<string | null>(null);
+  const [investigations, setInvestigations] = useState<InvestigationResponse[]>([]);
 
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
   // Investigation Modal state
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusTrap(isModalOpen, modalRef);
   const [invTitle, setInvTitle] = useState<string>('');
   const [invSummary, setInvSummary] = useState<string>('');
   const [invSeverity, setInvSeverity] = useState<InvestigationSeverity>('high');
+  const [invAccountIds, setInvAccountIds] = useState<string>('');
+  const [invSkuIds, setInvSkuIds] = useState<string>('');
   const [invRationale, setInvRationale] = useState<string>('');
   const [isSubmittingInv, setIsSubmittingInv] = useState<boolean>(false);
   const [invFeedback, setInvFeedback] = useState<{
@@ -149,14 +190,23 @@ export function KpiExplorerPage() {
       setIsSeriesLoading(true);
       setSeriesError(null);
       try {
-        const res = await apiClient.kpis.getSeries({
-          metric_name: metric,
-          start_date: dateRange.startDate,
-          end_date: dateRange.endDate,
-          z_threshold: zThreshold,
-        });
+        const [res, invList] = await Promise.all([
+          apiClient.kpis.getSeries({
+            metric_name: metric,
+            start_date: dateRange.startDate,
+            end_date: dateRange.endDate,
+            z_threshold: zThreshold,
+          }),
+          apiClient.kpis
+            .listInvestigations({ limit: 20 })
+            .catch(() => [] as InvestigationResponse[]),
+        ]);
         if (!cancelled) {
           setSeriesData(res);
+          setInvestigations(invList);
+          setScanAnnouncement(
+            `KPI scan complete for ${metric}: ${res.anomalies.length} anomalies detected.`,
+          );
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -174,7 +224,16 @@ export function KpiExplorerPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, metric, dateRange.startDate, dateRange.endDate, zThreshold, refreshTick]);
+  }, [
+    isAuthenticated,
+    user?.tenant_id,
+    token,
+    metric,
+    dateRange.startDate,
+    dateRange.endDate,
+    zThreshold,
+    refreshTick,
+  ]);
 
   // Determine effective target date for Pareto drilldown
   const effectiveTargetDate = useMemo(() => {
@@ -242,7 +301,7 @@ export function KpiExplorerPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, seriesData, metric, dimension, effectiveTargetDate, refreshTick]);
+  }, [isAuthenticated, user?.tenant_id, token, seriesData, metric, dimension, effectiveTargetDate, refreshTick]);
 
   // Escape key handler for modal
   useEffect(() => {
@@ -258,15 +317,20 @@ export function KpiExplorerPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isModalOpen]);
 
+  const activeAnomalyId =
+    selectedAnomalyId && !selectedTargetDate
+      ? selectedAnomalyId
+      : `${metric}:${effectiveTargetDate}`;
+
   const openInvestigationModal = () => {
-    const defaultAnomalyId =
-      selectedAnomalyId ?? `${metric}:${effectiveTargetDate}`;
     setInvTitle(`Investigate ${metric} anomaly on ${effectiveTargetDate}`);
     setInvSummary(
       `Triggered from KPI Explorer (${dimension} Pareto drilldown for ${effectiveTargetDate}, |Z| >= ${zThreshold.toFixed(1)}).`,
     );
     setInvSeverity('high');
-    setInvRationale(`Anomaly ID ${defaultAnomalyId}`);
+    setInvAccountIds('');
+    setInvSkuIds('');
+    setInvRationale(`Anomaly ID ${activeAnomalyId}`);
     setInvFeedback(null);
     setIsModalOpen(true);
   };
@@ -277,7 +341,16 @@ export function KpiExplorerPage() {
       return;
     }
 
-    const anomalyIdToSubmit = selectedAnomalyId ?? `${metric}:${effectiveTargetDate}`;
+    const anomalyIdToSubmit = activeAnomalyId;
+    const parsedAccountIds = invAccountIds
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedSkuIds = invSkuIds
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     setIsSubmittingInv(true);
     setInvFeedback(null);
 
@@ -293,8 +366,11 @@ export function KpiExplorerPage() {
           target_date: effectiveTargetDate,
           z_threshold: zThreshold,
         },
+        affected_account_ids: parsedAccountIds,
+        affected_sku_ids: parsedSkuIds,
         rationale: invRationale.trim() || null,
       });
+      setInvestigations((prev) => [created, ...prev]);
       setInvFeedback({
         type: 'success',
         message: `Investigation "${created.title}" created (ID: ${created.id}).`,
@@ -332,6 +408,10 @@ export function KpiExplorerPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+      <div role="status" className="udios-sr-only">
+        {scanAnnouncement}
+      </div>
+
       <div
         style={{
           display: 'flex',
@@ -436,7 +516,10 @@ export function KpiExplorerPage() {
               className="udios-select"
               value={metric}
               onChange={(e) => {
-                setMetric(e.target.value as KpiMetric);
+                setManualMetricChoice({
+                  anomalyId: selectedAnomalyId,
+                  metric: e.target.value as KpiMetric,
+                });
                 setSelectedTargetDate(null);
               }}
             >
@@ -474,7 +557,7 @@ export function KpiExplorerPage() {
                 value={zThreshold}
                 onChange={(e) => {
                   const next = Number(e.target.value);
-                  if (!Number.isNaN(next) && next >= 1 && next <= 5) {
+                  if (!Number.isNaN(next) && next >= 1 && next <= 4.5) {
                     setZThreshold(next);
                   }
                 }}
@@ -653,7 +736,7 @@ export function KpiExplorerPage() {
           </div>
         </div>
 
-        {isDrilldownLoading && !drilldownData ? (
+        {isDrilldownLoading ? (
           <LoadingState message="Computing dimensional Pareto breakdown..." />
         ) : drilldownError ? (
           <ErrorState message={drilldownError} onRetry={handleRefresh} />
@@ -701,6 +784,41 @@ export function KpiExplorerPage() {
         )}
       </section>
 
+      {/* Active KPI Investigations */}
+      {investigations.length > 0 ? (
+        <section className="udios-card" aria-labelledby="kpi-investigations-heading">
+          <h2 id="kpi-investigations-heading" style={{ margin: '0 0 0.75rem', fontSize: '1.125rem', fontWeight: 700 }}>
+            KPI Investigations ({investigations.length})
+          </h2>
+          <div className="udios-table-wrap">
+            <table className="udios-table">
+              <thead>
+                <tr>
+                  <th scope="col">Title</th>
+                  <th scope="col">KPI</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Linked Entities</th>
+                </tr>
+              </thead>
+              <tbody>
+                {investigations.map((inv) => (
+                  <tr key={inv.id}>
+                    <td style={{ fontWeight: 600 }}>{inv.title}</td>
+                    <td><code>{inv.kpi_name}</code></td>
+                    <td><SeverityBadge severity={inv.severity} /></td>
+                    <td>{inv.status}</td>
+                    <td>
+                      {inv.affected_account_ids.length} acct · {inv.affected_sku_ids.length} SKU
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
       {/* Create Investigation Modal */}
       {isModalOpen ? (
         <div
@@ -713,6 +831,8 @@ export function KpiExplorerPage() {
           }}
         >
           <div
+            ref={modalRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="create-inv-title"
@@ -786,6 +906,34 @@ export function KpiExplorerPage() {
                   className="udios-textarea"
                   value={invSummary}
                   onChange={(e) => setInvSummary(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                <label htmlFor="inv-accounts-input" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                  Affected Account IDs (comma-separated, optional)
+                </label>
+                <input
+                  id="inv-accounts-input"
+                  type="text"
+                  className="udios-input"
+                  placeholder="acct-001, acct-002"
+                  value={invAccountIds}
+                  onChange={(e) => setInvAccountIds(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                <label htmlFor="inv-skus-input" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                  Affected SKU IDs (comma-separated, optional)
+                </label>
+                <input
+                  id="inv-skus-input"
+                  type="text"
+                  className="udios-input"
+                  placeholder="sku-ml-02, sku-olap-03"
+                  value={invSkuIds}
+                  onChange={(e) => setInvSkuIds(e.target.value)}
                 />
               </div>
 

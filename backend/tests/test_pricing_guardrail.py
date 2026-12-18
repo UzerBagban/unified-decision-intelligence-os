@@ -521,3 +521,43 @@ class TestOverrideWorkflow:
                 decision="approved",
                 review_note="Attempting invalid second transition.",
             )
+
+    async def test_inactive_rule_rejected_and_rule_floor_enforced(
+        self, async_session: AsyncSession
+    ) -> None:
+        rule_a_id, _ = await _seed_tenant_and_users(async_session)
+        engine = PricingGuardrailEngine()
+        analyst = _make_user(user_id="user-analyst", tenant_id="tenant-a", role=Role.Analyst)
+
+        # Clamping under-reported floor up to rule.cost_floor (55.0)
+        created = await engine.create_override_request(
+            async_session,
+            actor=analyst,
+            account_id="acct-floor-check",
+            rule_id=rule_a_id,
+            current_price=100.0,
+            proposed_price=50.0,
+            cost_floor=5.0,
+            projected_margin_pct=50.0,
+            rationale="Testing server-side rule cost floor enforcement.",
+        )
+        assert created.cost_floor == pytest.approx(55.0)
+        assert created.projected_margin_pct == pytest.approx(-10.0)
+
+        # Inactive rule cannot be referenced
+        rule = await async_session.get(GuardrailRule, rule_a_id)
+        assert rule is not None
+        rule.is_active = False
+        await async_session.flush()
+        with pytest.raises(ValueError, match="inactive"):
+            await engine.create_override_request(
+                async_session,
+                actor=analyst,
+                account_id="acct-inactive",
+                rule_id=rule_a_id,
+                current_price=100.0,
+                proposed_price=80.0,
+                cost_floor=55.0,
+                projected_margin_pct=31.25,
+                rationale="Should reject inactive rule.",
+            )

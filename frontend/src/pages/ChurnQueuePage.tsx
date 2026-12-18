@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,9 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../api/client';
-import type { ChurnDetailResponse, ChurnQueueResponse } from '../api/types';
+import type { ChurnDetailResponse, ChurnQueueResponse, InterventionResponse } from '../api/types';
 import { EmptyState, ErrorState, LoadingState } from '../components/DataState';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { useDialogFocusTrap } from '../components/useDialogFocusTrap';
 import { useWorkspace } from '../context/WorkspaceContext';
 
 const PLAYBOOK_OPTIONS = [
@@ -49,6 +50,7 @@ function getChurnSeverity(prob: number): { severity: string; label: string } {
 export function ChurnQueuePage() {
   const {
     user,
+    token,
     isAuthenticated,
     isAuthLoading,
     selectedAccountId,
@@ -59,10 +61,16 @@ export function ChurnQueuePage() {
   const [isQueueLoading, setIsQueueLoading] = useState<boolean>(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState<number>(0);
+  const [queueAnnouncement, setQueueAnnouncement] = useState<string>('');
 
   const [detailData, setDetailData] = useState<ChurnDetailResponse | null>(null);
+  const [interventions, setInterventions] = useState<InterventionResponse[]>([]);
   const [isDetailLoading, setIsDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailRetryTick, setDetailRetryTick] = useState<number>(0);
+
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusTrap(Boolean(selectedAccountId), drawerRef);
 
   const [playbookName, setPlaybookName] = useState<string>(PLAYBOOK_OPTIONS[0]);
   const [playbookNotes, setPlaybookNotes] = useState<string>('');
@@ -96,6 +104,7 @@ export function ChurnQueuePage() {
         const res = await apiClient.churn.getQueue({ limit: 50 });
         if (!cancelled) {
           setQueueData(res);
+          setQueueAnnouncement(`Churn save queue loaded with ${res.total_count} accounts.`);
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -113,7 +122,7 @@ export function ChurnQueuePage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, refreshTick]);
+  }, [isAuthenticated, user?.tenant_id, token, refreshTick]);
 
   // Fetch selected account detail when ?account_id=... is set
   useEffect(() => {
@@ -127,13 +136,21 @@ export function ChurnQueuePage() {
       if (cancelled) {
         return;
       }
+      setDetailData(null);
+      setInterventions([]);
       setIsDetailLoading(true);
       setDetailError(null);
       setAssignFeedback(null);
       try {
-        const res = await apiClient.churn.getDetail(selectedAccountId);
+        const [res, accountInterventions] = await Promise.all([
+          apiClient.churn.getDetail(selectedAccountId),
+          apiClient.churn
+            .listInterventions({ account_id: selectedAccountId, limit: 20 })
+            .catch(() => [] as InterventionResponse[]),
+        ]);
         if (!cancelled) {
           setDetailData(res);
+          setInterventions(accountInterventions);
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -153,7 +170,7 @@ export function ChurnQueuePage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, selectedAccountId]);
+  }, [isAuthenticated, user?.tenant_id, token, selectedAccountId, detailRetryTick]);
 
   // Escape key closes drawer
   useEffect(() => {
@@ -182,7 +199,7 @@ export function ChurnQueuePage() {
       const created = await apiClient.churn.createIntervention({
         account_id: detailData.account.account_id,
         playbook_name: playbookName,
-        assigned_to: user?.email ?? null,
+        assigned_to: user?.user_id ?? null,
         expected_save_value: detailData.account.expected_save_value,
         churn_probability: detailData.account.churn_probability,
         recommended_actions: {
@@ -191,6 +208,7 @@ export function ChurnQueuePage() {
         notes: playbookNotes.trim() || null,
         rationale: `Assigned ${playbookName} from Churn Save Queue`,
       });
+      setInterventions((prev) => [created, ...prev]);
       setAssignFeedback({
         type: 'success',
         message: `Playbook "${created.playbook_name}" assigned (Status: ${created.status}).`,
@@ -265,6 +283,10 @@ export function ChurnQueuePage() {
             <span>{isQueueLoading ? 'Refreshing...' : 'Refresh'}</span>
           </button>
         </div>
+      </div>
+
+      <div role="status" className="udios-sr-only">
+        {queueAnnouncement}
       </div>
 
       {items.length === 0 ? (
@@ -350,6 +372,8 @@ export function ChurnQueuePage() {
           }}
         >
           <div
+            ref={drawerRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="churn-drawer-title"
@@ -391,7 +415,7 @@ export function ChurnQueuePage() {
               <ErrorState
                 title="Unable to load account details"
                 message={detailError}
-                onRetry={() => setAccountId(selectedAccountId)}
+                onRetry={() => setDetailRetryTick((t) => t + 1)}
               />
             ) : detailData ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -444,8 +468,8 @@ export function ChurnQueuePage() {
                           attr.direction === 'increases_risk'
                             ? '#dc2626'
                             : attr.direction === 'decreases_risk'
-                              ? '#059669'
-                              : '#64748b';
+                              ? 'var(--udios-success-text)'
+                              : '#475569';
 
                         return (
                           <div key={attr.feature} style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
@@ -728,6 +752,58 @@ export function ChurnQueuePage() {
                       <span>{isAssigning ? 'Assigning Playbook...' : 'Assign CS Playbook'}</span>
                     </button>
                   </form>
+                </section>
+
+                {/* Intervention History & Outcome Tracking */}
+                <section aria-labelledby="interventions-history-heading" className="udios-card">
+                  <h3
+                    id="interventions-history-heading"
+                    style={{ margin: '0 0 0.75rem', fontSize: '1rem', fontWeight: 700 }}
+                  >
+                    Playbook History &amp; Outcomes ({interventions.length})
+                  </h3>
+                  {interventions.length === 0 ? (
+                    <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--udios-text-muted)' }}>
+                      No CS playbooks have been assigned to this account yet.
+                    </p>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      {interventions.map((item) => (
+                        <div
+                          key={item.id}
+                          style={{
+                            padding: '0.65rem 0.75rem',
+                            borderRadius: 'var(--udios-radius-md)',
+                            border: '1px solid var(--udios-border-subtle)',
+                            backgroundColor: 'var(--udios-surface-subtle)',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '0.5rem',
+                            }}
+                          >
+                            <strong style={{ fontSize: '0.875rem' }}>{item.playbook_name}</strong>
+                            <SeverityBadge severity={item.status} label={item.status} />
+                          </div>
+                          {item.outcome || item.notes ? (
+                            <p
+                              style={{
+                                margin: '0.3rem 0 0',
+                                fontSize: '0.8125rem',
+                                color: 'var(--udios-text-secondary)',
+                              }}
+                            >
+                              {item.outcome ?? item.notes}
+                            </p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
               </div>
             ) : null}
