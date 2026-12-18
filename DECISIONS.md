@@ -41,6 +41,13 @@ Architectural Decision Records (ADRs) and iteration log for **Unified Decision I
 - **Decision:** Establish `AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, and `references/` in the repo root enforcing the 5-role pipeline (`Design -> Architecture -> Development -> QA -> Deployment`), SOLID/OWASP/WCAG 2.1 AA gates, and scoped Skills/MCP audit rules.
 - **Consequences:** All upcoming backend, frontend, ML, and infra scaffolds must conform to these contracts and pass the defined automated gates.
 
+### ADR-006: Phase 1 Monorepo Tooling, Lockfiles & Local Infra Baseline
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Context:** Establishing reproducible local infrastructure, Python backend, and TypeScript frontend toolchains aligned with `AGENTS.md` quality gates before Phase 2 domain implementation.
+- **Decision:** Standardize on Docker Compose (`postgres:16-alpine` + `redis:7-alpine` configured via `.env.example`), `uv` + `hatchling` for `backend/` (`backend/uv.lock`, `requires-python >= 3.11`, FastAPI/SQLAlchemy/DuckDB/XGBoost/SHAP/statsmodels, `pytest`/`pytest-cov`, `ruff`, strict `mypy`, `bandit`), and `pnpm` for `frontend/` (`frontend/pnpm-lock.yaml`, React 19, React Router 7, Recharts 3, TypeScript 5.9 strict mode, Vite 8, Vitest 5, ESLint 10). Keep shared environment/Python/coverage ignores in root `.gitignore` and scope `backend/.gitignore` and `frontend/.gitignore` to package-specific artifacts.
+- **Consequences:** Reproducible environments via committed lockfiles (`uv.lock`, `pnpm-lock.yaml`) and verified Phase 1 CI-equivalent gates on `main` without global `ruff`/`mypy` dependencies.
+
 ---
 
 ## ADR Template
@@ -61,3 +68,5 @@ Architectural Decision Records (ADRs) and iteration log for **Unified Decision I
 | Date | Iteration | Summary | Linked Docs / ADRs |
 | :--- | :--- | :--- | :--- |
 | 2026-12-16 | `00-scaffold` | Initialized engineering scaffold (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`) tailored to `README.md`, `docs/PRD.md`, `docs/architecture.md`, and Excalidraw diagrams. | ADR-001 to ADR-005 |
+| 2026-12-16 | `01-phase1-bootstrap` | Merged `UzerBagban/phase1-infra`, `UzerBagban/phase1-backend`, and `UzerBagban/phase1-frontend` into `main`, deduplicated `.gitignore` rules, and verified all 10 Phase 1 gates pass. | ADR-006 |
+| 2026-12-17 | `02-phases2-5-full-mvp` | Completed Phases 2–5: Core/Auth/RBAC, OLTP+Alembic, DuckDB OLAP repository, KPI/Churn/Pricing engines, Cross-Module Event Bus, deterministic seed/training workers, 7 FastAPI routers with SSRF & RBAC guards, and 6-route WCAG 2.1 AA React+TS SPA. Verified 87 backend tests and 17 frontend tests. | ADR-001 to ADR-006 |

@@ -1,0 +1,25 @@
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Python virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Test coverage
+coverage.xml
+.coverage
+.coverage.*
+htmlcov/
+
+# OLAP & ML artifacts
+*.duckdb
+*.duckdb.wal
+*.joblib

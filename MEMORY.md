@@ -4,11 +4,12 @@ Living reference of verified repository state, domain concepts, and architectura
 
 ---
 
-## 1. Repository State (Baseline)
+## 1. Repository State (Phases 1–5 Complete)
 
-- **Current contents:** Documentation and architecture diagrams only (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/architecture.excalidraw`, `docs/diagrams/workflow.excalidraw`, `.vscode/settings.json`) plus engineering scaffold files (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`).
-- **Implementation status:** Application source code (`frontend/`, `backend/`, `workers/`, DB migrations, CI workflows, package manifests) has **not yet been scaffolded**.
-- **Local environment tools observed:** `python`, `node`, `npm`, `pnpm`, `uv`, `pytest`, `docker` are available on PATH; `ruff`, `mypy`, `rtk`, and `ponytail` are not installed globally in this environment.
+- **Current contents:** Documentation and architecture diagrams (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/*.excalidraw`), engineering governance (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`), local infra (`docker-compose.yml`, `.env.example`), full backend (`backend/app/core/`, `backend/app/models/oltp.py`, `backend/alembic/`, `backend/app/repositories/olap.py`, `backend/app/engines/`, `backend/app/schemas/api.py`, `backend/app/routers/`, `backend/app/main.py`, `backend/workers/`, `backend/tests/`), and full 6-route frontend SPA (`frontend/src/api/`, `frontend/src/context/`, `frontend/src/components/`, `frontend/src/pages/`, `frontend/src/__tests__/`).
+- **Implementation status:** **Phases 1 through 5 implemented and verified on `main`**:
+  - **Backend (`uv`):** `uv run pytest -v` (87 passed), `uv run ruff check .` (0 errors), `uv run ruff format --check .` (40 files formatted), `uv run mypy app workers` (0 issues in 29 source files), and `uv run bandit -r app workers -ll` (0 medium/high issues across 6,498 LOC).
+  - **Frontend (`pnpm`):** `pnpm test` (3 files, 17 passed), `pnpm lint` (0 errors/warnings), `pnpm tsc --noEmit` (0 errors), and `pnpm build` (production bundle built cleanly).
 
 ---
 

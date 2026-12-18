@@ -1,0 +1,171 @@
+"""FastAPI application entrypoint, lifespan management, health checks, and router mounting."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.cache import CacheBackend, RedisCache, create_cache
+from app.core.config import Settings, get_settings
+from app.core.database import DatabaseManager
+from app.dependencies import get_churn_engine, get_db_session, get_olap_repo
+from app.engines.churn_decision import (
+    ChurnDecisionEngine,
+    ModelArtifactNotFoundError,
+)
+from app.engines.churn_decision import (
+    InMemoryCache as ChurnInMemoryCache,
+)
+from app.engines.kpi_anomaly import KPIAnomalyEngine
+from app.engines.pricing_guardrail import PricingGuardrailEngine
+from app.repositories.olap import DuckDBOLAPRepository, OLAPRepository
+from app.routers import (
+    audit_router,
+    auth_router,
+    churn_router,
+    connectors_router,
+    kpis_router,
+    overview_router,
+    pricing_router,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Initialize and cleanly tear down OLTP, OLAP, cache, and domain engines."""
+    settings = get_settings()
+
+    created_db = False
+    db_manager = getattr(app.state, "db_manager", None)
+    if not isinstance(db_manager, DatabaseManager):
+        db_manager = DatabaseManager(settings.database_url)
+        app.state.db_manager = db_manager
+        created_db = True
+
+    created_olap = False
+    olap_repo = getattr(app.state, "olap_repo", None)
+    if not isinstance(olap_repo, OLAPRepository):
+        if settings.olap_engine == "clickhouse":
+            raise NotImplementedError(
+                "ClickHouse OLAPRepository is not implemented; configure OLAP_ENGINE=duckdb."
+            )
+        olap_repo = DuckDBOLAPRepository(db_path=settings.olap_db_path)
+        olap_repo.ensure_schema()
+        app.state.olap_repo = olap_repo
+        created_olap = True
+
+    created_cache = False
+    cache = getattr(app.state, "cache", None)
+    if not isinstance(cache, CacheBackend):
+        cache = create_cache(settings)
+        app.state.cache = cache
+        created_cache = True
+
+    if not isinstance(getattr(app.state, "kpi_engine", None), KPIAnomalyEngine):
+        app.state.kpi_engine = KPIAnomalyEngine(
+            olap_repo=olap_repo,
+            cache=cache,
+            z_threshold=settings.kpi_anomaly_z_threshold,
+        )
+
+    if getattr(app.state, "churn_engine", None) is None:
+        try:
+            app.state.churn_engine = ChurnDecisionEngine.from_registry(
+                settings.model_registry_dir,
+                cache=ChurnInMemoryCache(),
+            )
+        except ModelArtifactNotFoundError:
+            logger.info(
+                "No churn model artifact found in %s; "
+                "/api/churn/accounts/{id} will omit ML outputs.",
+                settings.model_registry_dir,
+            )
+            app.state.churn_engine = None
+
+    if not isinstance(getattr(app.state, "pricing_engine", None), PricingGuardrailEngine):
+        app.state.pricing_engine = PricingGuardrailEngine()
+
+    try:
+        yield
+    finally:
+        if created_cache and isinstance(cache, RedisCache):
+            await cache.close()
+        if created_olap and isinstance(olap_repo, DuckDBOLAPRepository):
+            olap_repo.close()
+        if created_db:
+            await db_manager.dispose()
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Construct and configure the FastAPI application."""
+    resolved_settings = settings or get_settings()
+    application = FastAPI(
+        title="Unified Decision Intelligence OS",
+        version="0.1.0",
+        description="Cross-module KPI Anomaly, Churn Retention, and Pricing Guardrail API.",
+        lifespan=lifespan,
+    )
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @application.get("/health", tags=["system"])
+    async def health_check() -> dict[str, str]:
+        """Liveness probe returning process health."""
+        return {
+            "status": "ok",
+            "service": "udios-api",
+            "env": resolved_settings.app_env,
+        }
+
+    @application.get("/ready", tags=["system"])
+    async def readiness_check(
+        request: Request,
+        session: Annotated[AsyncSession, Depends(get_db_session)],
+        olap_repo: Annotated[OLAPRepository, Depends(get_olap_repo)],
+    ) -> dict[str, Any]:
+        """Readiness probe verifying OLTP, OLAP, and model registry availability."""
+        try:
+            await session.execute(text("SELECT 1"))
+            await asyncio.to_thread(olap_repo.get_accounts, "__healthcheck__")
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Service dependencies not ready: {exc}",
+            ) from exc
+
+        churn_engine = get_churn_engine(request)
+        return {
+            "status": "ready",
+            "oltp": "ok",
+            "olap": "ok",
+            "churn_model_loaded": churn_engine is not None,
+        }
+
+    application.include_router(auth_router)
+    application.include_router(overview_router)
+    application.include_router(kpis_router)
+    application.include_router(churn_router)
+    application.include_router(pricing_router)
+    application.include_router(audit_router)
+    application.include_router(connectors_router)
+
+    return application
+
+
+app = create_app()
