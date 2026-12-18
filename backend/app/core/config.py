@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     database_url: str = _DEFAULT_DEV_DB_URL
     olap_engine: Literal["duckdb", "clickhouse"] = "duckdb"
     olap_db_path: str = "./data/olap/udios.duckdb"
+    clickhouse_url: str = "http://localhost:8123"
+    clickhouse_database: str = "udios"
+    clickhouse_user: str | None = None
+    clickhouse_password: str | None = None
+    clickhouse_timeout_seconds: float = Field(default=10.0, gt=0.0)
     redis_url: str = "redis://localhost:6379/0"
 
     jwt_secret_key: str = _DEFAULT_DEV_JWT_SECRET

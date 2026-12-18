@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.cache import CacheBackend, RedisCache, create_cache
 from app.core.config import Settings, get_settings
 from app.core.database import DatabaseManager
-from app.dependencies import get_churn_engine, get_db_session, get_olap_repo
+from app.dependencies import build_olap_repository, get_churn_engine, get_db_session, get_olap_repo
 from app.engines.churn_decision import (
     ChurnDecisionEngine,
     ModelArtifactNotFoundError,
@@ -26,7 +26,7 @@ from app.engines.churn_decision import (
 )
 from app.engines.kpi_anomaly import KPIAnomalyEngine
 from app.engines.pricing_guardrail import PricingGuardrailEngine
-from app.repositories.olap import DuckDBOLAPRepository, OLAPRepository
+from app.repositories import ClickHouseOLAPRepository, DuckDBOLAPRepository, OLAPRepository
 from app.routers import (
     audit_router,
     auth_router,
@@ -35,6 +35,7 @@ from app.routers import (
     kpis_router,
     overview_router,
     pricing_router,
+    users_router,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,10 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize and cleanly tear down OLTP, OLAP, cache, and domain engines."""
-    settings = get_settings()
+    settings = getattr(app.state, "settings", None)
+    if not isinstance(settings, Settings):
+        settings = get_settings()
+        app.state.settings = settings
 
     created_db = False
     db_manager = getattr(app.state, "db_manager", None)
@@ -55,11 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     created_olap = False
     olap_repo = getattr(app.state, "olap_repo", None)
     if not isinstance(olap_repo, OLAPRepository):
-        if settings.olap_engine == "clickhouse":
-            raise NotImplementedError(
-                "ClickHouse OLAPRepository is not implemented; configure OLAP_ENGINE=duckdb."
-            )
-        olap_repo = DuckDBOLAPRepository(db_path=settings.olap_db_path)
+        olap_repo = build_olap_repository(settings)
         olap_repo.ensure_schema()
         app.state.olap_repo = olap_repo
         created_olap = True
@@ -100,7 +100,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         if created_cache and isinstance(cache, RedisCache):
             await cache.close()
-        if created_olap and isinstance(olap_repo, DuckDBOLAPRepository):
+        if created_olap and isinstance(olap_repo, (DuckDBOLAPRepository, ClickHouseOLAPRepository)):
             olap_repo.close()
         if created_db:
             await db_manager.dispose()
@@ -115,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Cross-module KPI Anomaly, Churn Retention, and Pricing Guardrail API.",
         lifespan=lifespan,
     )
+    application.state.settings = resolved_settings
 
     application.add_middleware(
         CORSMiddleware,
@@ -164,6 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(pricing_router)
     application.include_router(audit_router)
     application.include_router(connectors_router)
+    application.include_router(users_router)
 
     return application
 

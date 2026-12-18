@@ -108,13 +108,18 @@ class _AccountReaderProtocol(OLAPRepositoryProtocol, Protocol):
         ...
 
 
-def _bounded_child_key(parent_key: str, suffix: str) -> str:
-    """Build a deterministic key bounded to `AuditLog.idempotency_key` (<=128 chars)."""
-    candidate = f"{parent_key}:{suffix}"
-    if len(candidate) <= 128:
+def bounded_idempotency_key(*parts: str, prefix: str = "evt", max_length: int = 128) -> str:
+    """Join parts into a deterministic key bounded to ``max_length`` chars via SHA-256."""
+    candidate = ":".join(parts)
+    if len(candidate) <= max_length:
         return candidate
     digest = hashlib.sha256(candidate.encode("utf-8")).hexdigest()
-    return f"evt:{digest}"
+    return f"{prefix}:{digest}"[:max_length]
+
+
+def _bounded_child_key(parent_key: str, suffix: str) -> str:
+    """Build a deterministic key bounded to `AuditLog.idempotency_key` (<=128 chars)."""
+    return bounded_idempotency_key(parent_key, suffix, prefix="evt", max_length=128)
 
 
 def _event_audit_fields(event: AnyDomainEvent) -> tuple[str, str, str, str, str]:
@@ -417,4 +422,5 @@ __all__ = [
     "EventPublishResult",
     "EventType",
     "GuardrailBreachedEvent",
+    "bounded_idempotency_key",
 ]

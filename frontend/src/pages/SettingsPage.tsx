@@ -10,7 +10,12 @@ import {
   Sliders,
 } from 'lucide-react';
 import { ApiError, apiClient } from '../api/client';
-import type { ConnectorResponse, ConnectorType, Role } from '../api/types';
+import type {
+  ConnectorResponse,
+  ConnectorType,
+  Role,
+  UserProfileResponse,
+} from '../api/types';
 import { EmptyState, ErrorState, LoadingState } from '../components/DataState';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -118,7 +123,26 @@ export function SettingsPage() {
   const [isCreatingConnector, setIsCreatingConnector] = useState<boolean>(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  // RBAC User Management state (Admin)
+  const [usersList, setUsersList] = useState<UserProfileResponse[]>([]);
+  const [usersLoading, setUsersLoading] = useState<boolean>(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [usersRefreshTick, setUsersRefreshTick] = useState<number>(0);
+  const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
+  const [userActionError, setUserActionError] = useState<string | null>(null);
+  const [newUserName, setNewUserName] = useState<string>('');
+  const [newUserEmail, setNewUserEmail] = useState<string>('');
+  const [newUserPassword, setNewUserPassword] = useState<string>('');
+  const [newUserRole, setNewUserRole] = useState<Role>('Analyst');
+  const [isCreatingUser, setIsCreatingUser] = useState<boolean>(false);
+
   const [liveStatus, setLiveStatus] = useState<string>('');
+
+  const triggerUsersReload = useCallback(() => {
+    setUsersLoading(true);
+    setUsersError(null);
+    setUsersRefreshTick((t) => t + 1);
+  }, []);
 
   const triggerConnectorsReload = useCallback(() => {
     setConnectorsLoading(true);
@@ -159,6 +183,103 @@ export function SettingsPage() {
       cancelled = true;
     };
   }, [isAuthenticated, user?.tenant_id, token, connectorsRefreshTick]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !isAdmin) {
+      return;
+    }
+
+    let cancelled = false;
+
+    apiClient.users
+      .list()
+      .then((res) => {
+        if (cancelled) {
+          return;
+        }
+        setUsersList(res.items);
+        setUsersError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        setUsersError(err instanceof ApiError ? err.detail : 'Failed to load workspace users.');
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setUsersLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, isAdmin, user?.tenant_id, token, usersRefreshTick]);
+
+  async function handleCreateUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setUserActionError(null);
+    const trimmedName = newUserName.trim();
+    const trimmedEmail = newUserEmail.trim();
+    if (!trimmedName || !trimmedEmail || newUserPassword.length < 8) {
+      setUserActionError('Provide a name, email, and password of at least 8 characters.');
+      return;
+    }
+    setIsCreatingUser(true);
+    try {
+      const created = await apiClient.users.create({
+        full_name: trimmedName,
+        email: trimmedEmail,
+        password: newUserPassword,
+        role: newUserRole,
+      });
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserPassword('');
+      setLiveStatus(`Provisioned user ${created.email} (${created.role}).`);
+      triggerUsersReload();
+    } catch (err: unknown) {
+      setUserActionError(err instanceof ApiError ? err.detail : 'Failed to provision user.');
+    } finally {
+      setIsCreatingUser(false);
+    }
+  }
+
+  async function handleUpdateUserRole(targetUser: UserProfileResponse, nextRole: Role) {
+    if (targetUser.role === nextRole) {
+      return;
+    }
+    setUserActionError(null);
+    setUpdatingUserId(targetUser.user_id);
+    try {
+      const updated = await apiClient.users.update(targetUser.user_id, { role: nextRole });
+      setLiveStatus(`Updated role for ${updated.email} to ${updated.role}.`);
+      triggerUsersReload();
+    } catch (err: unknown) {
+      setUserActionError(err instanceof ApiError ? err.detail : 'Failed to update user role.');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  }
+
+  async function handleToggleUserActive(targetUser: UserProfileResponse) {
+    setUserActionError(null);
+    setUpdatingUserId(targetUser.user_id);
+    try {
+      const updated = await apiClient.users.update(targetUser.user_id, {
+        is_active: !targetUser.is_active,
+      });
+      setLiveStatus(
+        `User ${updated.email} ${updated.is_active ? 'activated' : 'deactivated'}.`,
+      );
+      triggerUsersReload();
+    } catch (err: unknown) {
+      setUserActionError(err instanceof ApiError ? err.detail : 'Failed to update user status.');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  }
 
   async function handleLoginSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -699,6 +820,207 @@ export function SettingsPage() {
           </div>
         )}
       </section>
+
+      {/* Admin RBAC User Access Management */}
+      {isAuthenticated && isAdmin ? (
+        <section className="udios-card" aria-labelledby="user-management-heading">
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '1rem',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
+            }}
+          >
+            <h2
+              id="user-management-heading"
+              style={{
+                margin: 0,
+                fontSize: '1.05rem',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+              }}
+            >
+              <Shield size={18} aria-hidden="true" />
+              <span>User Access Management ({usersList.length})</span>
+            </h2>
+            <button
+              type="button"
+              className="udios-btn udios-btn--secondary"
+              onClick={triggerUsersReload}
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+              <span>Refresh Users</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleCreateUser(e)}
+            aria-label="Provision workspace user"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+              gap: '0.75rem',
+              alignItems: 'end',
+              marginBottom: '1rem',
+              padding: '1rem',
+              borderRadius: 'var(--udios-radius-md)',
+              backgroundColor: 'var(--udios-surface-subtle)',
+              border: '1px solid var(--udios-border)',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-user-name" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Full Name
+              </label>
+              <input
+                id="new-user-name"
+                type="text"
+                className="udios-input"
+                value={newUserName}
+                onChange={(e) => setNewUserName(e.target.value)}
+                placeholder="Jordan Analyst"
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-user-email" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Email
+              </label>
+              <input
+                id="new-user-email"
+                type="email"
+                className="udios-input"
+                value={newUserEmail}
+                onChange={(e) => setNewUserEmail(e.target.value)}
+                placeholder="jordan@udios.local"
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-user-password" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Temporary Password
+              </label>
+              <input
+                id="new-user-password"
+                type="password"
+                minLength={8}
+                className="udios-input"
+                value={newUserPassword}
+                onChange={(e) => setNewUserPassword(e.target.value)}
+                placeholder="Min 8 characters"
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-user-role" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Role
+              </label>
+              <select
+                id="new-user-role"
+                className="udios-select"
+                value={newUserRole}
+                onChange={(e) => setNewUserRole(e.target.value as Role)}
+              >
+                {ROLES.map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <button type="submit" className="udios-btn udios-btn--primary" disabled={isCreatingUser}>
+                <Plus size={15} aria-hidden="true" />
+                <span>{isCreatingUser ? 'Provisioning...' : 'Provision User'}</span>
+              </button>
+            </div>
+          </form>
+
+          {userActionError ? (
+            <p role="alert" style={{ color: 'var(--udios-critical-text)', fontSize: '0.875rem', marginTop: 0 }}>
+              {userActionError}
+            </p>
+          ) : null}
+
+          {usersLoading && usersList.length === 0 ? (
+            <LoadingState message="Loading workspace users..." />
+          ) : usersError ? (
+            <ErrorState title="User directory unavailable" message={usersError} onRetry={triggerUsersReload} />
+          ) : usersList.length === 0 ? (
+            <EmptyState
+              title="No users found"
+              description="No RBAC user accounts are currently registered in this tenant."
+            />
+          ) : (
+            <div className="udios-table-wrap">
+              <table className="udios-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Full Name</th>
+                    <th scope="col">Email</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usersList.map((member) => (
+                    <tr key={member.user_id}>
+                      <td style={{ fontWeight: 600 }}>{member.full_name}</td>
+                      <td>{member.email}</td>
+                      <td>
+                        <select
+                          className="udios-select"
+                          aria-label={`Role for ${member.email}`}
+                          value={member.role}
+                          disabled={updatingUserId === member.user_id}
+                          onChange={(e) => void handleUpdateUserRole(member, e.target.value as Role)}
+                        >
+                          {ROLES.map((role) => (
+                            <option key={role} value={role}>
+                              {role}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td>
+                        <SeverityBadge
+                          severity={member.is_active ? 'normal' : 'warning'}
+                          label={member.is_active ? 'Active' : 'Inactive'}
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="udios-btn udios-btn--secondary"
+                          disabled={updatingUserId === member.user_id}
+                          onClick={() => void handleToggleUserActive(member)}
+                          aria-label={`${member.is_active ? 'Deactivate' : 'Activate'} user ${member.email}`}
+                        >
+                          {updatingUserId === member.user_id
+                            ? 'Saving...'
+                            : member.is_active
+                              ? 'Deactivate'
+                              : 'Activate'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
 
       {/* Global Detection Thresholds & Workspace Info */}
       <section className="udios-card" aria-labelledby="thresholds-heading">

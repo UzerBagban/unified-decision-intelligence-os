@@ -9,8 +9,9 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import CacheBackend, create_cache
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.database import DatabaseManager, get_database_manager
+from app.core.security import get_active_settings
 from app.engines.churn_decision import (
     ChurnDecisionEngine,
     ModelArtifactNotFoundError,
@@ -21,7 +22,22 @@ from app.engines.churn_decision import (
 from app.engines.event_bus import CrossModuleEventBus
 from app.engines.kpi_anomaly import KPIAnomalyEngine
 from app.engines.pricing_guardrail import PricingGuardrailEngine
-from app.repositories.olap import DuckDBOLAPRepository, OLAPRepository
+from app.repositories import ClickHouseOLAPRepository, DuckDBOLAPRepository, OLAPRepository
+
+
+def build_olap_repository(
+    settings: Settings,
+) -> DuckDBOLAPRepository | ClickHouseOLAPRepository:
+    """Construct the configured OLAP repository adapter."""
+    if settings.olap_engine == "clickhouse":
+        return ClickHouseOLAPRepository(
+            url=settings.clickhouse_url,
+            database=settings.clickhouse_database,
+            user=settings.clickhouse_user,
+            password=settings.clickhouse_password,
+            timeout_seconds=settings.clickhouse_timeout_seconds,
+        )
+    return DuckDBOLAPRepository(db_path=settings.olap_db_path)
 
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
@@ -35,16 +51,12 @@ async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
 
 
 def get_olap_repo(request: Request) -> OLAPRepository:
-    """Return the OLAP repository from `app.state.olap_repo` or initialize DuckDB default."""
+    """Return the OLAP repository from `app.state.olap_repo` or initialize default."""
     repo = getattr(request.app.state, "olap_repo", None)
     if isinstance(repo, OLAPRepository):
         return repo
-    settings = get_settings()
-    if settings.olap_engine == "clickhouse":
-        raise NotImplementedError(
-            "ClickHouse OLAPRepository is not implemented; configure OLAP_ENGINE=duckdb."
-        )
-    default_repo = DuckDBOLAPRepository(db_path=settings.olap_db_path)
+    settings = get_active_settings(request) if hasattr(request, "app") else get_settings()
+    default_repo = build_olap_repository(settings)
     default_repo.ensure_schema()
     request.app.state.olap_repo = default_repo
     return default_repo
@@ -55,7 +67,8 @@ def get_cache(request: Request) -> CacheBackend:
     cache = getattr(request.app.state, "cache", None)
     if isinstance(cache, CacheBackend):
         return cache
-    default_cache = create_cache(get_settings())
+    settings = get_active_settings(request) if hasattr(request, "app") else get_settings()
+    default_cache = create_cache(settings)
     request.app.state.cache = default_cache
     return default_cache
 

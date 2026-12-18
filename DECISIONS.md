@@ -55,6 +55,13 @@ Architectural Decision Records (ADRs) and iteration log for **Unified Decision I
 - **Decision:** Enforce server-side floor/margin recomputation on pricing overrides, atomic conditional `UPDATE ... WHERE status = 'pending'` transitions, SHA-256 bounded (`<= 128` char) cascading `AuditLog.idempotency_key` values, `asyncio.to_thread` offloading for sync DuckDB/Holt-Winters/Argon2 work, database-level append-only triggers (`0002_audit_log_immutability_trigger.py`), `AVG` aggregation for ratio KPIs, gated dev-only demo credentials, and tenant/user-keyed React `<Routes>` remounting.
 - **Consequences:** Verified across 4 clean-worktree review rounds (92 backend tests, 22 frontend tests) and squash-merged to `main` in commit `3604154`.
 
+### ADR-008: ClickHouse HTTP Adapter, Admin Rule/User CRUD & KPI/Worker Hardening
+- **Date:** 2026-12-19
+- **Status:** Accepted
+- **Context:** Phase 6 resolved all deferred items from PR #1: `OLAP_ENGINE=clickhouse` support, Admin pricing guardrail CRUD and RBAC `/api/users` management with full UI workflows, small-sample (`<= 6`) KPI MAD scaling with prior warmup history, bounded worker `idempotency_key` values, request whitespace sanitization, `create_app(settings=...)` runtime propagation, and `KpiExplorerPage` state fallback stability.
+- **Decision:** Implement `ClickHouseOLAPRepository` using `httpx` with bound `param_*` query parameters, `ReplacingMergeTree` + `FINAL` read semantics, `avgOrNull` ratio handling, and injectable `httpx.BaseTransport` for offline unit testing; enforce sole-active-Admin protection (`422`) and append-only `AuditLog` entries on all pricing rule and `/api/users` mutations; share `bounded_idempotency_key` across the event bus and workers; and propagate `app.state.settings` via `get_active_settings` while honoring test `dependency_overrides`.
+- **Consequences:** DuckDB and ClickHouse adapters remain cleanly Liskov-substitutable (`OLAPRepository`) across both the API gateway and background workers, and Admin governance workflows carry full client/server parity and immutable audit trails.
+
 ---
 
 ## ADR Template
@@ -78,3 +85,4 @@ Architectural Decision Records (ADRs) and iteration log for **Unified Decision I
 | 2026-12-16 | `01-phase1-bootstrap` | Merged `UzerBagban/phase1-infra`, `UzerBagban/phase1-backend`, and `UzerBagban/phase1-frontend` into `main`, deduplicated `.gitignore` rules, and verified all 10 Phase 1 gates pass. | ADR-006 |
 | 2026-12-17 | `02-phases2-5-full-mvp` | Completed Phases 2–5: Core/Auth/RBAC, OLTP+Alembic, DuckDB OLAP repository, KPI/Churn/Pricing engines, Cross-Module Event Bus, deterministic seed/training workers, 7 FastAPI routers with SSRF & RBAC guards, and 6-route WCAG 2.1 AA React+TS SPA. Verified 87 backend tests and 17 frontend tests. | ADR-001 to ADR-006 |
 | 2026-12-19 | `03-review-loop-ship` | Completed 4-round adversarial `/review-loop` hardening across backend, OLAP/ML engines, event bus, Alembic triggers (`0002`), and 6-route frontend SPA; converged cleanly and squash-merged PR #1 (`3604154`) to `main` (92 backend tests, 22 frontend tests). | ADR-007 |
+| 2026-12-19 | `04-phase6-clickhouse-crud-polish` | Implemented ClickHouse `ClickHouseOLAPRepository`, Admin pricing rule CRUD + `/api/users` RBAC APIs & UI (`PricingGuardrailsPage`, `SettingsPage`, `AuditLogPage`), KPI small-sample MAD scaling + 14-day warmup window + duplicate date aggregation, bounded worker `idempotency_key`, schema `StringConstraints` trimming, `app.state.settings` propagation, and `KpiExplorerPage` fallback polish (99 backend tests, 24 frontend tests). | ADR-008 |

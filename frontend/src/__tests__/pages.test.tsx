@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient, setApiToken } from '../api/client';
@@ -322,6 +322,10 @@ function mockAllPageApis(): void {
   vi.spyOn(apiClient.pricing, 'listApprovals').mockResolvedValue(MOCK_APPROVALS);
   vi.spyOn(apiClient.audit, 'list').mockResolvedValue(MOCK_AUDIT);
   vi.spyOn(apiClient.connectors, 'list').mockResolvedValue(MOCK_CONNECTORS);
+  vi.spyOn(apiClient.users, 'list').mockResolvedValue({
+    tenant_id: 'tenant-demo',
+    items: [MOCK_USER],
+  });
 }
 
 describe('UDIOS 6-route SPA integration', () => {
@@ -715,5 +719,103 @@ describe('UDIOS 6-route SPA integration', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('OLAP query timed out');
     expect(screen.getByLabelText('Z threshold numeric value')).toHaveValue(3.2);
+    // Compatible prior Pareto breakdown should remain visible while showing refetch error.
+    expect(screen.getByText('EMEA')).toBeInTheDocument();
+  });
+
+  it('allows Admin to create and deactivate pricing guardrail rules on /pricing', async () => {
+    const createRuleSpy = vi.spyOn(apiClient.pricing, 'createRule').mockResolvedValue({
+      id: 'rule-new-1',
+      tenant_id: 'tenant-demo',
+      name: 'EMEA Floor Guard',
+      description: null,
+      channel: 'direct',
+      segment: 'enterprise',
+      plan_tier: 'scale',
+      min_gross_margin_pct: 40,
+      max_discount_pct: 15,
+      cost_floor: 120,
+      requires_approval: true,
+      is_active: true,
+      created_by: 'admin@udios.local',
+      created_at: '2026-12-16T00:00:00Z',
+      updated_at: '2026-12-16T00:00:00Z',
+    });
+    const deactivateSpy = vi.spyOn(apiClient.pricing, 'deactivateRule').mockResolvedValue({
+      ...MOCK_RULES[0],
+      is_active: false,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/pricing']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('button', { name: 'New Guardrail Rule' });
+    fireEvent.click(screen.getByRole('button', { name: 'New Guardrail Rule' }));
+    fireEvent.change(screen.getByLabelText('Rule Name'), {
+      target: { value: 'EMEA Floor Guard' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Rule' }));
+
+    await waitFor(() => expect(createRuleSpy).toHaveBeenCalledTimes(1));
+    expect(createRuleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'EMEA Floor Guard', channel: 'direct' }),
+    );
+
+    const deactivateBtn = await screen.findByRole('button', {
+      name: `Deactivate rule ${MOCK_RULES[0].name}`,
+    });
+    fireEvent.click(deactivateBtn);
+    await waitFor(() => expect(deactivateSpy).toHaveBeenCalledWith(MOCK_RULES[0].id));
+  });
+
+  it('allows Admin to provision users and update roles in SettingsPage', async () => {
+    const createUserSpy = vi.spyOn(apiClient.users, 'create').mockResolvedValue({
+      user_id: 'user-new-2',
+      tenant_id: 'tenant-demo',
+      email: 'jordan@udios.local',
+      full_name: 'Jordan Analyst',
+      role: 'Analyst',
+      is_active: true,
+    });
+    const updateUserSpy = vi.spyOn(apiClient.users, 'update').mockResolvedValue({
+      ...MOCK_USER,
+      role: 'CSM',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: /User Access Management/i });
+    const provisionForm = screen.getByRole('form', { name: 'Provision workspace user' });
+    fireEvent.change(within(provisionForm).getByLabelText('Full Name'), {
+      target: { value: 'Jordan Analyst' },
+    });
+    fireEvent.change(within(provisionForm).getByLabelText('Email'), {
+      target: { value: 'jordan@udios.local' },
+    });
+    fireEvent.change(within(provisionForm).getByLabelText('Temporary Password'), {
+      target: { value: 'SecurePass123!' },
+    });
+    fireEvent.click(within(provisionForm).getByRole('button', { name: 'Provision User' }));
+
+    await waitFor(() => expect(createUserSpy).toHaveBeenCalledTimes(1));
+    expect(createUserSpy).toHaveBeenCalledWith({
+      full_name: 'Jordan Analyst',
+      email: 'jordan@udios.local',
+      password: 'SecurePass123!',
+      role: 'Analyst',
+    });
+
+    const roleSelect = screen.getByLabelText(`Role for ${MOCK_USER.email}`);
+    fireEvent.change(roleSelect, { target: { value: 'CSM' } });
+    await waitFor(() =>
+      expect(updateUserSpy).toHaveBeenCalledWith(MOCK_USER.user_id, { role: 'CSM' }),
+    );
   });
 });

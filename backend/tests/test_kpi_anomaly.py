@@ -708,3 +708,77 @@ async def test_bytes_cache_missing_repo_and_hw_failure_fallback(
     )
     assert second == first
     assert len(bytes_cache.data) == 1
+
+
+def test_small_sample_mad_duplicate_dates_and_warmup_window() -> None:
+    """Small-sample MAD detects spikes, duplicate dates aggregate, and warmup_days fits HW."""
+    engine = KPIAnomalyEngine(z_threshold=2.5, seasonal_periods=7)
+
+    # Small sample (n=4) with one strong spike must still exceed z_threshold via MAD scaling.
+    small_spike = [
+        (date(2026, 11, 1), 100.0),
+        (date(2026, 11, 2), 100.0),
+        (date(2026, 11, 3), 100.0),
+        (date(2026, 11, 4), 500.0),
+    ]
+    spike_report = engine.detect_anomalies("tenant-a", "revenue", small_spike)
+    assert spike_report.method == "rolling_fallback"
+    assert spike_report.points[-1].is_anomaly is True
+    assert spike_report.points[-1].z_score > 2.5
+
+    small_flat = [(date(2026, 11, 1) + timedelta(days=i), 100.0) for i in range(4)]
+    flat_report = engine.detect_anomalies("tenant-a", "revenue", small_flat)
+    assert flat_report.anomalies == []
+    assert all(pt.z_score == 0.0 for pt in flat_report.points)
+
+    # Duplicate dates sum additive metrics and average ratio metrics.
+    dup_rev = engine.detect_anomalies(
+        "tenant-a",
+        "revenue",
+        [(date(2026, 11, 1), 100.0), (date(2026, 11, 1), 150.0)],
+    )
+    assert len(dup_rev.points) == 1
+    assert dup_rev.points[0].actual == 250.0
+
+    dup_margin = engine.detect_anomalies(
+        "tenant-a",
+        "gross_margin_pct",
+        [(date(2026, 11, 1), 60.0), (date(2026, 11, 1), 80.0)],
+    )
+    assert len(dup_margin.points) == 1
+    assert dup_margin.points[0].actual == 70.0
+
+    # Warmup window loads 14 prior days for Holt-Winters while returning only [start..end].
+    repo = DuckDBOLAPRepository(db_path=":memory:")
+    repo.ensure_schema()
+    full_series = _make_weekly_series(days=21, start=date(2026, 10, 1), inject={19: 950.0})
+    repo.upsert_kpi_facts(
+        [
+            KPIFactRecord(
+                tenant_id="tenant-a",
+                metric_date=obs_date,
+                metric_name="revenue",
+                region="NA",
+                channel="direct",
+                segment="enterprise",
+                plan_tier="scale",
+                metric_value=obs_val,
+            )
+            for obs_date, obs_val in full_series
+        ]
+    )
+    warmed_engine = KPIAnomalyEngine(olap_repo=repo)
+    window_report = warmed_engine.detect_from_repository(
+        tenant_id="tenant-a",
+        metric_name="revenue",
+        start_date=date(2026, 10, 15),
+        end_date=date(2026, 10, 21),
+        warmup_days=14,
+    )
+    assert window_report.method == "holt_winters"
+    assert len(window_report.points) == 7
+    assert window_report.points[0].metric_date == date(2026, 10, 15)
+    assert any(
+        pt.metric_date == date(2026, 10, 20) and pt.is_anomaly for pt in window_report.points
+    )
+    repo.close()

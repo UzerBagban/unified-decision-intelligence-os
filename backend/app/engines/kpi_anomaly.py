@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import warnings
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
@@ -13,6 +13,8 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
 from statsmodels.tsa.holtwinters import ExponentialSmoothing  # type: ignore[import-untyped]
+
+from app.repositories.olap import _is_ratio_metric
 
 ALLOWED_DIMENSIONS: frozenset[str] = frozenset({"region", "channel", "segment", "plan_tier"})
 
@@ -293,7 +295,21 @@ def _build_anomaly_points(
 ) -> list[AnomalyPoint]:
     """Compute residuals, Z-scores, confidence corridors, and severity labels."""
     residuals = values - baseline
-    residual_std = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
+    if len(residuals) <= 1:
+        residual_std = 0.0
+    elif len(residuals) <= 6:
+        median_res = float(np.median(residuals))
+        abs_dev = np.abs(residuals - median_res)
+        mad = float(np.median(abs_dev))
+        if mad > _EPSILON:
+            residual_std = 1.4826 * mad
+        elif float(np.max(abs_dev)) > _EPSILON:
+            # Guard against zero-MAD masking when most points sit near the baseline.
+            residual_std = float(np.std(residuals, ddof=1)) * 0.25
+        else:
+            residual_std = 0.0
+    else:
+        residual_std = float(np.std(residuals, ddof=1))
 
     has_variance = np.isfinite(residual_std) and residual_std > _EPSILON
     points: list[AnomalyPoint] = []
@@ -425,7 +441,7 @@ class KPIAnomalyEngine:
                 anomalies=[],
             )
 
-        parsed: list[tuple[date, float]] = []
+        aggregated: dict[date, list[float]] = {}
         for item in series:
             if isinstance(item, tuple):
                 obs_date, obs_val = item
@@ -434,9 +450,16 @@ class KPIAnomalyEngine:
             val = float(obs_val)
             if not np.isfinite(val):
                 raise ValueError(f"Non-finite metric value encountered on {obs_date.isoformat()}")
-            parsed.append((obs_date, val))
+            aggregated.setdefault(obs_date, []).append(val)
 
-        parsed.sort(key=lambda pair: pair[0])
+        use_mean = _is_ratio_metric(validated_metric)
+        parsed = sorted(
+            (
+                obs_date,
+                (sum(vals) / len(vals)) if use_mean else sum(vals),
+            )
+            for obs_date, vals in aggregated.items()
+        )
         dates = [pair[0] for pair in parsed]
         values = np.asarray([pair[1] for pair in parsed], dtype=np.float64)
 
@@ -476,6 +499,7 @@ class KPIAnomalyEngine:
         *,
         dimension_filters: dict[str, str] | None = None,
         z_threshold: float | None = None,
+        warmup_days: int = 14,
         olap_repo: OLAPRepositoryProtocol | None = None,
     ) -> KPIAnomalyReport:
         """Query daily KPI observations from the OLAP repository and run anomaly detection."""
@@ -483,6 +507,8 @@ class KPIAnomalyEngine:
         validated_metric = _validate_non_empty(metric_name, "metric_name")
         if start_date > end_date:
             raise ValueError("start_date must be on or before end_date")
+        if warmup_days < 0:
+            raise ValueError("warmup_days must be non-negative")
         if dimension_filters:
             for dim_key in dimension_filters:
                 validate_dimension(dim_key)
@@ -491,18 +517,32 @@ class KPIAnomalyEngine:
         if repo is None:
             raise ValueError("olap_repo must be configured to query KPI series")
 
+        query_start = start_date - timedelta(days=warmup_days) if warmup_days > 0 else start_date
         series = repo.get_kpi_series(
             tenant_id=validated_tenant,
             metric_name=validated_metric,
-            start_date=start_date,
+            start_date=query_start,
             end_date=end_date,
             dimension_filters=dimension_filters,
         )
-        return self.detect_anomalies(
+        full_report = self.detect_anomalies(
             tenant_id=validated_tenant,
             metric_name=validated_metric,
             series=series,
             z_threshold=z_threshold,
+        )
+        if warmup_days == 0:
+            return full_report
+
+        window_points = [pt for pt in full_report.points if pt.metric_date >= start_date]
+        window_anomalies = [pt for pt in window_points if pt.is_anomaly]
+        return KPIAnomalyReport(
+            tenant_id=full_report.tenant_id,
+            metric_name=full_report.metric_name,
+            z_threshold=full_report.z_threshold,
+            method=full_report.method,
+            points=window_points,
+            anomalies=window_anomalies,
         )
 
     async def drilldown_pareto(

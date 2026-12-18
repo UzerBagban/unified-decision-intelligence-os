@@ -18,7 +18,9 @@ import type {
   DiscountSimulateRequest,
   DiscountSimulateResponse,
   FeatureAttribution,
+  GuardrailRuleCreateRequest,
   GuardrailRuleResponse,
+  GuardrailRuleUpdateRequest,
   IncidentFeedItem,
   InterventionCreateRequest,
   InterventionResponse,
@@ -36,7 +38,10 @@ import type {
   Role,
   SeverityLevel,
   TokenResponse,
+  UserCreateRequest,
+  UserListResponse,
   UserProfileResponse,
+  UserUpdateRequest,
 } from './types';
 
 export class ApiError extends Error {
@@ -172,6 +177,14 @@ function parseUserProfile(raw: unknown): UserProfileResponse {
     full_name: expectString(obj.full_name, 'full_name'),
     role: expectRole(obj.role, 'role'),
     is_active: obj.is_active === undefined ? true : expectBoolean(obj.is_active, 'is_active'),
+  };
+}
+
+function parseUserListResponse(raw: unknown): UserListResponse {
+  const obj = expectRecord(raw, 'UserListResponse');
+  return {
+    tenant_id: expectString(obj.tenant_id, 'tenant_id'),
+    items: expectArray(obj.items, 'items', parseUserProfile),
   };
 }
 
@@ -819,10 +832,35 @@ export const apiClient = {
   },
 
   pricing: {
-    listRules(): Promise<GuardrailRuleResponse[]> {
-      return requestJson('/api/pricing/rules', {
+    listRules(params?: {
+      channel?: string;
+      active_only?: boolean;
+    }): Promise<GuardrailRuleResponse[]> {
+      const qs = buildQuery(params);
+      return requestJson(`/api/pricing/rules${qs}`, {
         method: 'GET',
         parse: (raw) => expectArray(raw, 'rules', parseGuardrailRuleResponse),
+      });
+    },
+    createRule(payload: GuardrailRuleCreateRequest): Promise<GuardrailRuleResponse> {
+      return requestJson('/api/pricing/rules', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        parse: parseGuardrailRuleResponse,
+      });
+    },
+    updateRule(ruleId: string, payload: GuardrailRuleUpdateRequest): Promise<GuardrailRuleResponse> {
+      return requestJson(`/api/pricing/rules/${encodeURIComponent(ruleId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        parse: parseGuardrailRuleResponse,
+      });
+    },
+    deactivateRule(ruleId: string, rationale?: string): Promise<GuardrailRuleResponse> {
+      const qs = buildQuery(rationale ? { rationale } : undefined);
+      return requestJson(`/api/pricing/rules/${encodeURIComponent(ruleId)}${qs}`, {
+        method: 'DELETE',
+        parse: parseGuardrailRuleResponse,
       });
     },
     simulateDiscount(payload: DiscountSimulateRequest): Promise<DiscountSimulateResponse> {
@@ -898,6 +936,29 @@ export const apiClient = {
       return requestJson(`/api/connectors/${encodeURIComponent(connectorId)}/sync`, {
         method: 'POST',
         parse: parseConnectorSyncResponse,
+      });
+    },
+  },
+
+  users: {
+    list(): Promise<UserListResponse> {
+      return requestJson('/api/users', {
+        method: 'GET',
+        parse: parseUserListResponse,
+      });
+    },
+    create(payload: UserCreateRequest): Promise<UserProfileResponse> {
+      return requestJson('/api/users', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        parse: parseUserProfile,
+      });
+    },
+    update(userId: string, payload: UserUpdateRequest): Promise<UserProfileResponse> {
+      return requestJson(`/api/users/${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        parse: parseUserProfile,
       });
     },
   },

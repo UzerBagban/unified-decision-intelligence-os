@@ -197,7 +197,6 @@ export function KpiExplorerPage() {
       }
       setIsSeriesLoading(true);
       setSeriesError(null);
-      setDrilldownData(null);
       try {
         const [res, invList] = await Promise.all([
           apiClient.kpis.getSeries({
@@ -244,14 +243,19 @@ export function KpiExplorerPage() {
     refreshTick,
   ]);
 
+  const activeSeries = useMemo(
+    () => (seriesData && seriesData.metric_name === metric ? seriesData : null),
+    [seriesData, metric],
+  );
+
   // Determine effective target date for Pareto drilldown
   const effectiveTargetDate = useMemo(() => {
     if (selectedTargetDate) {
       return selectedTargetDate;
     }
-    if (seriesData) {
+    if (activeSeries) {
       if (selectedAnomalyId) {
-        const matched = seriesData.points.find(
+        const matched = activeSeries.points.find(
           (p) =>
             selectedAnomalyId.includes(p.metric_date) || p.metric_date === selectedAnomalyId,
         );
@@ -259,22 +263,21 @@ export function KpiExplorerPage() {
           return matched.metric_date;
         }
       }
-      if (seriesData.anomalies.length > 0) {
-        return seriesData.anomalies[seriesData.anomalies.length - 1].metric_date;
+      if (activeSeries.anomalies.length > 0) {
+        return activeSeries.anomalies[activeSeries.anomalies.length - 1].metric_date;
       }
-      if (seriesData.points.length > 0) {
-        return seriesData.points[seriesData.points.length - 1].metric_date;
+      if (activeSeries.points.length > 0) {
+        return activeSeries.points[activeSeries.points.length - 1].metric_date;
       }
     }
     return dateRange.endDate;
-  }, [selectedTargetDate, seriesData, selectedAnomalyId, dateRange.endDate]);
+  }, [selectedTargetDate, activeSeries, selectedAnomalyId, dateRange.endDate]);
 
   // Fetch dimensional Pareto drilldown
   useEffect(() => {
     if (
       !isAuthenticated ||
-      !seriesData ||
-      seriesData.metric_name !== metric ||
+      !activeSeries ||
       !effectiveTargetDate
     ) {
       return;
@@ -315,7 +318,7 @@ export function KpiExplorerPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, user?.tenant_id, token, seriesData, metric, dimension, effectiveTargetDate, refreshTick]);
+  }, [isAuthenticated, user?.tenant_id, token, activeSeries, metric, dimension, effectiveTargetDate, refreshTick]);
 
   // Escape key handler for modal
   useEffect(() => {
@@ -412,14 +415,15 @@ export function KpiExplorerPage() {
     );
   }
 
-  if (seriesError && !seriesData) {
+  if (seriesError && !activeSeries) {
     return <ErrorState title="KPI series unavailable" message={seriesError} onRetry={handleRefresh} />;
   }
 
-  const activeSeries = seriesData && seriesData.metric_name === metric ? seriesData : null;
+  const activeDrilldown =
+    drilldownData && drilldownData.metric_name === metric ? drilldownData : null;
   const anomalies = activeSeries?.anomalies ?? [];
   const points = activeSeries?.points ?? [];
-  const contributors = drilldownData?.contributors ?? [];
+  const contributors = activeDrilldown?.contributors ?? [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -664,7 +668,7 @@ export function KpiExplorerPage() {
               Observed vs. Baseline &amp; Z-Corridor
             </h2>
             <p style={{ margin: '0.2rem 0 0', fontSize: '0.8125rem', color: 'var(--udios-text-muted)' }}>
-              Method: {seriesData?.method ?? 'holt_winters'} · {anomalies.length}{' '}
+              Method: {activeSeries?.method ?? 'holt_winters'} · {anomalies.length}{' '}
               {anomalies.length === 1 ? 'anomaly' : 'anomalies'} detected at |Z| ≥ {zThreshold.toFixed(1)}
             </p>
           </div>

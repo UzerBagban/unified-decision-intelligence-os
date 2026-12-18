@@ -69,6 +69,21 @@ export function PricingGuardrailsPage() {
   const [isSubmittingOverride, setIsSubmittingOverride] = useState<boolean>(false);
   const [overrideError, setOverrideError] = useState<string | null>(null);
 
+  // Rule management state (Admin)
+  const [showRuleForm, setShowRuleForm] = useState<boolean>(false);
+  const [ruleName, setRuleName] = useState<string>('');
+  const [ruleChannel, setRuleChannel] = useState<string>('direct');
+  const [ruleSegment, setRuleSegment] = useState<string>('enterprise');
+  const [rulePlanTier, setRulePlanTier] = useState<string>('scale');
+  const [ruleMinMargin, setRuleMinMargin] = useState<string>('30');
+  const [ruleMaxDiscount, setRuleMaxDiscount] = useState<string>('25');
+  const [ruleCostFloor, setRuleCostFloor] = useState<string>('100');
+  const [ruleDescription, setRuleDescription] = useState<string>('');
+  const [ruleRequiresApproval, setRuleRequiresApproval] = useState<boolean>(true);
+  const [isSavingRule, setIsSavingRule] = useState<boolean>(false);
+  const [togglingRuleId, setTogglingRuleId] = useState<string | null>(null);
+  const [ruleActionError, setRuleActionError] = useState<string | null>(null);
+
   // Approval queue decision state
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [decidingId, setDecidingId] = useState<string | null>(null);
@@ -89,7 +104,7 @@ export function PricingGuardrailsPage() {
     let cancelled = false;
 
     Promise.all([
-      apiClient.pricing.listRules(),
+      apiClient.pricing.listRules(isAdmin ? { active_only: false } : undefined),
       apiClient.pricing.listApprovals({ limit: 50 }),
     ])
       .then(([rulesData, approvalsData]) => {
@@ -120,7 +135,65 @@ export function PricingGuardrailsPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, user?.tenant_id, token, refreshTick]);
+  }, [isAuthenticated, isAdmin, user?.tenant_id, token, refreshTick]);
+
+  async function handleCreateRule(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setRuleActionError(null);
+    const trimmedName = ruleName.trim();
+    const minMarginNum = Number(ruleMinMargin);
+    const maxDiscountNum = Number(ruleMaxDiscount);
+    const costFloorNum = Number(ruleCostFloor);
+    if (!trimmedName) {
+      setRuleActionError('Rule name is required.');
+      return;
+    }
+    if (!Number.isFinite(minMarginNum) || !Number.isFinite(maxDiscountNum) || !Number.isFinite(costFloorNum)) {
+      setRuleActionError('Enter valid numeric thresholds for margin, discount, and cost floor.');
+      return;
+    }
+    setIsSavingRule(true);
+    try {
+      const created = await apiClient.pricing.createRule({
+        name: trimmedName,
+        description: ruleDescription.trim() || null,
+        channel: ruleChannel.trim() || 'all',
+        segment: ruleSegment.trim() || 'all',
+        plan_tier: rulePlanTier.trim() || 'all',
+        min_gross_margin_pct: minMarginNum,
+        max_discount_pct: maxDiscountNum,
+        cost_floor: costFloorNum,
+        requires_approval: ruleRequiresApproval,
+      });
+      setRuleName('');
+      setRuleDescription('');
+      setShowRuleForm(false);
+      setLiveAnnouncement(`Created guardrail rule ${created.name}.`);
+      triggerReload();
+    } catch (err: unknown) {
+      setRuleActionError(err instanceof ApiError ? err.detail : 'Failed to create guardrail rule.');
+    } finally {
+      setIsSavingRule(false);
+    }
+  }
+
+  async function handleToggleRuleActive(rule: GuardrailRuleResponse) {
+    setRuleActionError(null);
+    setTogglingRuleId(rule.id);
+    try {
+      const updated = rule.is_active
+        ? await apiClient.pricing.deactivateRule(rule.id)
+        : await apiClient.pricing.updateRule(rule.id, { is_active: true });
+      setLiveAnnouncement(
+        `Rule ${updated.name} ${updated.is_active ? 'reactivated' : 'deactivated'}.`,
+      );
+      triggerReload();
+    } catch (err: unknown) {
+      setRuleActionError(err instanceof ApiError ? err.detail : 'Failed to update guardrail rule.');
+    } finally {
+      setTogglingRuleId(null);
+    }
+  }
 
   async function handleSimulate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -308,7 +381,177 @@ export function PricingGuardrailsPage() {
           <h2 id="cost-floor-rules-heading" style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600 }}>
             Cost-Floor Guardrail Rules ({rules.length})
           </h2>
+          {isAdmin ? (
+            <button
+              type="button"
+              className="udios-btn udios-btn--secondary"
+              onClick={() => setShowRuleForm((prev) => !prev)}
+            >
+              <PlusCircle size={15} aria-hidden="true" />
+              <span>{showRuleForm ? 'Close Rule Form' : 'New Guardrail Rule'}</span>
+            </button>
+          ) : null}
         </div>
+
+        {ruleActionError ? (
+          <p role="alert" style={{ color: 'var(--udios-critical-text)', fontSize: '0.875rem', marginTop: 0 }}>
+            {ruleActionError}
+          </p>
+        ) : null}
+
+        {isAdmin && showRuleForm ? (
+          <form
+            onSubmit={(e) => void handleCreateRule(e)}
+            aria-label="Create guardrail rule"
+            style={{
+              marginBottom: '1rem',
+              padding: '1rem',
+              borderRadius: 'var(--udios-radius-md)',
+              backgroundColor: 'var(--udios-surface-subtle)',
+              border: '1px solid var(--udios-border)',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+              gap: '0.75rem',
+              alignItems: 'end',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-name" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Rule Name
+              </label>
+              <input
+                id="new-rule-name"
+                type="text"
+                className="udios-input"
+                value={ruleName}
+                onChange={(e) => setRuleName(e.target.value)}
+                placeholder="Enterprise Margin Guardrail"
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-channel" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Channel
+              </label>
+              <input
+                id="new-rule-channel"
+                type="text"
+                className="udios-input"
+                value={ruleChannel}
+                onChange={(e) => setRuleChannel(e.target.value)}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-segment" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Segment
+              </label>
+              <input
+                id="new-rule-segment"
+                type="text"
+                className="udios-input"
+                value={ruleSegment}
+                onChange={(e) => setRuleSegment(e.target.value)}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-tier" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Plan Tier
+              </label>
+              <input
+                id="new-rule-tier"
+                type="text"
+                className="udios-input"
+                value={rulePlanTier}
+                onChange={(e) => setRulePlanTier(e.target.value)}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-margin" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Min Margin (%)
+              </label>
+              <input
+                id="new-rule-margin"
+                type="number"
+                step="0.1"
+                min="0"
+                max="100"
+                className="udios-input"
+                value={ruleMinMargin}
+                onChange={(e) => setRuleMinMargin(e.target.value)}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-discount" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Max Discount (%)
+              </label>
+              <input
+                id="new-rule-discount"
+                type="number"
+                step="0.1"
+                min="0"
+                max="100"
+                className="udios-input"
+                value={ruleMaxDiscount}
+                onChange={(e) => setRuleMaxDiscount(e.target.value)}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-floor" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Cost Floor ($)
+              </label>
+              <input
+                id="new-rule-floor"
+                type="number"
+                step="0.01"
+                min="0"
+                className="udios-input"
+                value={ruleCostFloor}
+                onChange={(e) => setRuleCostFloor(e.target.value)}
+                required
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label htmlFor="new-rule-desc" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                Description (Optional)
+              </label>
+              <input
+                id="new-rule-desc"
+                type="text"
+                className="udios-input"
+                value={ruleDescription}
+                onChange={(e) => setRuleDescription(e.target.value)}
+                placeholder="Governance rationale"
+              />
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.8125rem', fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={ruleRequiresApproval}
+                onChange={(e) => setRuleRequiresApproval(e.target.checked)}
+              />
+              <span>Requires Approval</span>
+            </label>
+
+            <div>
+              <button type="submit" className="udios-btn udios-btn--primary" disabled={isSavingRule}>
+                {isSavingRule ? 'Saving...' : 'Save Rule'}
+              </button>
+            </div>
+          </form>
+        ) : null}
 
         {rules.length === 0 ? (
           <EmptyState
@@ -327,6 +570,8 @@ export function PricingGuardrailsPage() {
                   <th scope="col">Max Discount</th>
                   <th scope="col">Cost Floor</th>
                   <th scope="col">Approval Required</th>
+                  <th scope="col">Status</th>
+                  {isAdmin ? <th scope="col">Actions</th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -351,6 +596,29 @@ export function PricingGuardrailsPage() {
                         label={rule.requires_approval ? 'Required' : 'Auto-Pass'}
                       />
                     </td>
+                    <td>
+                      <SeverityBadge
+                        severity={rule.is_active ? 'normal' : 'warning'}
+                        label={rule.is_active ? 'Active' : 'Inactive'}
+                      />
+                    </td>
+                    {isAdmin ? (
+                      <td>
+                        <button
+                          type="button"
+                          className="udios-btn udios-btn--secondary"
+                          disabled={togglingRuleId === rule.id}
+                          onClick={() => void handleToggleRuleActive(rule)}
+                          aria-label={`${rule.is_active ? 'Deactivate' : 'Reactivate'} rule ${rule.name}`}
+                        >
+                          {togglingRuleId === rule.id
+                            ? 'Updating...'
+                            : rule.is_active
+                              ? 'Deactivate'
+                              : 'Reactivate'}
+                        </button>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>

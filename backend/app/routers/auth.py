@@ -9,11 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.core.security import (
     CurrentUser,
     Role,
     create_access_token,
+    get_active_settings,
     get_current_user,
     verify_password,
 )
@@ -28,7 +29,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 async def login(
     payload: LoginRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    settings: Annotated[Settings, Depends(get_settings)],
+    settings: Annotated[Settings, Depends(get_active_settings)],
 ) -> TokenResponse:
     """Verify email and Argon2 password against OLTP `users` and issue a signed JWT."""
     normalized_email = payload.email.strip().lower()

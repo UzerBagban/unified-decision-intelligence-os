@@ -4,16 +4,13 @@ Living reference of verified repository state, domain concepts, and architectura
 
 ---
 
-## 1. Repository State (Phases 1–5 Complete)
+## 1. Repository State (Phases 1–6 Complete)
 
-- **Current contents:** Documentation and architecture diagrams (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/*.excalidraw`), engineering governance (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`), local infra (`docker-compose.yml`, `.env.example`), full backend (`backend/app/core/`, `backend/app/models/oltp.py`, `backend/alembic/versions/0001_initial_oltp_schema.py`, `backend/alembic/versions/0002_audit_log_immutability_trigger.py`, `backend/app/repositories/olap.py`, `backend/app/engines/`, `backend/app/schemas/api.py`, `backend/app/routers/`, `backend/app/main.py`, `backend/workers/`, `backend/tests/`), and full 6-route frontend SPA (`frontend/src/api/`, `frontend/src/context/`, `frontend/src/components/`, `frontend/src/pages/`, `frontend/src/__tests__/`).
-- **Implementation status:** **Phases 1 through 5 implemented, hardened via 4-round adversarial `/review-loop`, and merged to `main` (PR #1, commit `3604154`)**:
-  - **Backend (`uv`):** `uv run pytest -v` (92 passed across 8 test files), `uv run ruff check .` (0 errors), `uv run ruff format --check .` (41 files formatted), `uv run mypy app workers` (0 issues in 29 source files), and `uv run bandit -r app workers -ll` (0 medium/high issues across 7,006 LOC).
-  - **Frontend (`pnpm`):** `pnpm test --run` (3 test files, 22 passed), `pnpm lint` (0 errors/warnings), `pnpm tsc --noEmit` (0 errors), and `pnpm build` (production bundle built cleanly).
-- **Known deferred / follow-up items:**
-  - ClickHouse `OLAPRepository` adapter (`OLAP_ENGINE=clickhouse` fails fast with `NotImplementedError`; DuckDB is active).
-  - Dedicated pricing rule CRUD & RBAC user-management endpoints.
-  - Small-sample (`<= 6` points) KPI MAD scale estimator & prior warmup lookback window; worker `idempotency_key` bounding in `backend/workers/main.py`; `strip_whitespace` constraints on request schemas; `create_app(settings=...)` propagation to `app.state.settings`; and `KpiExplorerPage` `setDrilldownData`/`activeSeries` fallback polish on subsequent failed refetches.
+- **Current contents:** Documentation and architecture diagrams (`README.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/diagrams/*.excalidraw`), engineering governance (`AGENTS.md`, `MEMORY.md`, `DECISIONS.md`, `WORKFLOWS.md`, `references/`), local infra (`docker-compose.yml`, `.env.example`), full backend (`backend/app/core/`, `backend/app/models/oltp.py`, `backend/alembic/versions/0001_initial_oltp_schema.py`, `backend/alembic/versions/0002_audit_log_immutability_trigger.py`, `backend/app/repositories/olap.py`, `backend/app/repositories/clickhouse.py`, `backend/app/engines/`, `backend/app/schemas/api.py`, `backend/app/routers/`, `backend/app/main.py`, `backend/workers/`, `backend/tests/`), and full 6-route frontend SPA (`frontend/src/api/`, `frontend/src/context/`, `frontend/src/components/`, `frontend/src/pages/`, `frontend/src/__tests__/`).
+- **Implementation status:** **Phases 1 through 6 implemented, hardened, and verified (`feat/phase6-clickhouse-crud-polish`)**:
+  - **Backend (`uv`):** `uv run pytest -v` (99 passed across 9 test files), `uv run ruff check .` (0 errors), `uv run ruff format --check .` (44 files formatted), `uv run mypy app workers` (0 issues in 31 source files), and `uv run bandit -r app workers -ll` (0 medium/high issues across 8,249 LOC).
+  - **Frontend (`pnpm`):** `pnpm test --run` (3 test files, 24 passed), `pnpm lint` (0 errors/warnings), `pnpm exec tsc --noEmit` (0 errors), and `pnpm build` (production bundle built cleanly).
+- **Known deferred / follow-up items:** None — ClickHouse `ClickHouseOLAPRepository` (`OLAP_ENGINE=clickhouse`), Admin pricing rule & RBAC `/api/users` CRUD (+ UI), small-sample (`<= 6`) MAD scaling & `warmup_days=14` KPI warmup, bounded worker `idempotency_key`, `StringConstraints(strip_whitespace=True)`, `create_app(settings=...)` state propagation, and `KpiExplorerPage` fallback polish are all implemented and tested.
 
 ---
 
@@ -37,13 +34,7 @@ Defined in [README.md](./README.md) and [docs/PRD.md](./docs/PRD.md):
 Defined in [docs/architecture.md](./docs/architecture.md) and [docs/diagrams/architecture.excalidraw](./docs/diagrams/architecture.excalidraw):
 
 - **Frontend:** Multi-page React + TypeScript SPA using React Router with shared global state (date range, tenant/workspace context) and URL deep links (`?account_id=...`, `?anomaly_id=...`).
-- **API & Auth Gateway:** FastAPI with JWT/session auth + RBAC middleware, Redis cache (expensive aggregations, SHAP/Pareto payloads), and 6 domain routers:
-  - `/api/overview`
-  - `/api/kpis`
-  - `/api/churn`
-  - `/api/pricing`
-  - `/api/audit`
-  - `/api/connectors`
+- **API & Auth Gateway:** FastAPI with JWT/session auth + RBAC middleware, Redis cache (expensive aggregations, SHAP/Pareto payloads), and domain routers (`/api/auth`, `/api/users`, `/api/overview`, `/api/kpis`, `/api/churn`, `/api/pricing`, `/api/audit`, `/api/connectors`).
 - **Domain Engines & Background Workers:**
   1. **KPI Anomaly Engine:** Scheduled Holt-Winters / Z-score detector + parallel dimensional SQL drill-down.
   2. **Churn Decision Engine:** XGBoost / LogReg scoring + TreeSHAP explainer + counterfactual recourse optimizer.

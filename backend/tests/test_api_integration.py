@@ -293,11 +293,11 @@ def api_client(tmp_path: Path) -> Generator[TestClient, None, None]:
         asyncio.run(db_manager.dispose())
 
 
-def _login(client: TestClient, email: str) -> str:
-    resp = client.post(
-        "/api/auth/login",
-        json={"email": email, "password": USER_PASSWORD, "tenant_id": TENANT_ID},
-    )
+def _login(client: TestClient, email: str, tenant_id: str | None = TENANT_ID) -> str:
+    payload: dict[str, str] = {"email": email, "password": USER_PASSWORD}
+    if tenant_id is not None:
+        payload["tenant_id"] = tenant_id
+    resp = client.post("/api/auth/login", json=payload)
     assert resp.status_code == 200, resp.text
     return str(resp.json()["access_token"])
 
@@ -935,6 +935,266 @@ def test_cross_tenant_isolation_fk_and_server_override_recompute(
                 ).status_code
                 == 422
             )
+    finally:
+        olap_repo.close()
+        asyncio.run(db_manager.dispose())
+
+
+def test_pricing_rule_crud_user_management_whitespace_and_settings_propagation(
+    tmp_path: Path,
+) -> None:
+    """Verify pricing rule CRUD, RBAC user management, whitespace checks, and app settings."""
+    import asyncio
+
+    db_manager = DatabaseManager("sqlite:///:memory:")
+    olap_repo = DuckDBOLAPRepository(db_path=":memory:")
+    olap_repo.ensure_schema()
+
+    async def _seed_tenants_and_admins() -> None:
+        async with db_manager.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with db_manager.session_factory() as session:
+            session.add_all(
+                [
+                    Tenant(id="t-one", name="Tenant One", slug="tenant-one", is_active=True),
+                    Tenant(id="t-two", name="Tenant Two", slug="tenant-two", is_active=True),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    User(
+                        id="u-one-admin",
+                        tenant_id="t-one",
+                        email="admin@one.test",
+                        full_name="One Admin",
+                        password_hash=hash_password(USER_PASSWORD),
+                        role=Role.Admin.value,
+                        is_active=True,
+                    ),
+                    User(
+                        id="u-one-analyst",
+                        tenant_id="t-one",
+                        email="analyst@one.test",
+                        full_name="One Analyst",
+                        password_hash=hash_password(USER_PASSWORD),
+                        role=Role.Analyst.value,
+                        is_active=True,
+                    ),
+                    User(
+                        id="u-two-admin",
+                        tenant_id="t-two",
+                        email="admin@two.test",
+                        full_name="Two Admin",
+                        password_hash=hash_password(USER_PASSWORD),
+                        role=Role.Admin.value,
+                        is_active=True,
+                    ),
+                ]
+            )
+            await session.commit()
+
+    asyncio.run(_seed_tenants_and_admins())
+
+    custom_settings = Settings(
+        app_env="testing",
+        database_url="sqlite:///:memory:",
+        olap_db_path=":memory:",
+        model_registry_dir=str(tmp_path / "no-models"),
+        jwt_secret_key="custom-propagated-secret-key-for-testing-001",
+    )
+    app = create_app(custom_settings)
+    app.state.db_manager = db_manager
+    app.state.olap_repo = olap_repo
+    app.state.cache = InMemoryCache()
+    app.state.kpi_engine = KPIAnomalyEngine(olap_repo=olap_repo, cache=app.state.cache)
+
+    try:
+        with TestClient(app) as client:
+            # 1. Custom Settings JWT secret must be used by /api/auth/login and protected routes.
+            one_admin_tok = _login(client, "admin@one.test", tenant_id="t-one")
+            one_analyst_tok = _login(client, "analyst@one.test", tenant_id="t-one")
+            two_admin_tok = _login(client, "admin@two.test", tenant_id="t-two")
+            me_res = client.get("/api/auth/me", headers=_auth_headers(one_admin_tok))
+            assert me_res.status_code == 200
+
+            # 2. Whitespace-only payloads fail Pydantic StringConstraints validation cleanly.
+            ws_inv = client.post(
+                "/api/kpis/investigations",
+                json={"anomaly_id": "anom-1", "kpi_name": "revenue", "title": "   "},
+                headers=_auth_headers(one_analyst_tok),
+            )
+            assert ws_inv.status_code == 422
+
+            ws_override = client.post(
+                "/api/pricing/overrides",
+                json={
+                    "account_id": "acc-1",
+                    "current_price": 100.0,
+                    "proposed_price": 90.0,
+                    "cost_floor": 70.0,
+                    "projected_margin_pct": 25.0,
+                    "rationale": "   ",
+                },
+                headers=_auth_headers(one_analyst_tok),
+            )
+            assert ws_override.status_code == 422
+
+            # 3. Pricing rule CRUD: non-Admin blocked; Admin creates, updates, soft-deactivates.
+            forbidden_rule = client.post(
+                "/api/pricing/rules",
+                json={
+                    "name": "Analyst Attempt",
+                    "min_gross_margin_pct": 30.0,
+                    "max_discount_pct": 20.0,
+                    "cost_floor": 50.0,
+                },
+                headers=_auth_headers(one_analyst_tok),
+            )
+            assert forbidden_rule.status_code == 403
+
+            created_rule_res = client.post(
+                "/api/pricing/rules",
+                json={
+                    "name": "Partner Floor Guardrail",
+                    "description": "Enforce 35% partner margin floor",
+                    "channel": "partner",
+                    "segment": "enterprise",
+                    "plan_tier": "scale",
+                    "min_gross_margin_pct": 35.0,
+                    "max_discount_pct": 20.0,
+                    "cost_floor": 65.0,
+                    "requires_approval": True,
+                },
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert created_rule_res.status_code == 201
+            rule_id = created_rule_res.json()["id"]
+
+            # Cross-tenant Admin cannot update or deactivate Tenant One's rule.
+            cross_patch = client.patch(
+                f"/api/pricing/rules/{rule_id}",
+                json={"max_discount_pct": 10.0},
+                headers=_auth_headers(two_admin_tok),
+            )
+            assert cross_patch.status_code == 403
+
+            updated_rule = client.patch(
+                f"/api/pricing/rules/{rule_id}",
+                json={"min_gross_margin_pct": 38.0, "max_discount_pct": 18.0},
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert updated_rule.status_code == 200
+            assert updated_rule.json()["min_gross_margin_pct"] == 38.0
+
+            deactivated_rule = client.delete(
+                f"/api/pricing/rules/{rule_id}",
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert deactivated_rule.status_code == 200
+            assert deactivated_rule.json()["is_active"] is False
+
+            active_rules = client.get(
+                "/api/pricing/rules", headers=_auth_headers(one_admin_tok)
+            ).json()
+            assert all(r["id"] != rule_id for r in active_rules)
+            all_rules = client.get(
+                "/api/pricing/rules",
+                params={"active_only": "false"},
+                headers=_auth_headers(one_admin_tok),
+            ).json()
+            assert any(r["id"] == rule_id and not r["is_active"] for r in all_rules)
+
+            # 4. RBAC user management (/api/users): Admin only, sole-Admin protection, audit logs.
+            assert (
+                client.get("/api/users", headers=_auth_headers(one_analyst_tok)).status_code == 403
+            )
+
+            users_before = client.get("/api/users", headers=_auth_headers(one_admin_tok))
+            assert users_before.status_code == 200
+            assert len(users_before.json()["items"]) == 2
+
+            # Cannot demote or deactivate sole active Admin in t-one.
+            sole_demote = client.patch(
+                "/api/users/u-one-admin",
+                json={"role": "Analyst"},
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert sole_demote.status_code == 422
+            sole_deactivate = client.patch(
+                "/api/users/u-one-admin",
+                json={"is_active": False},
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert sole_deactivate.status_code == 422
+
+            # Provision user; check duplicate 409, login works, role update, cross-tenant 403.
+            new_user_res = client.post(
+                "/api/users",
+                json={
+                    "email": "CSM.New@one.test",
+                    "full_name": "New CSM",
+                    "password": USER_PASSWORD,
+                    "role": "CSM",
+                },
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert new_user_res.status_code == 201
+            new_user_id = new_user_res.json()["user_id"]
+            assert new_user_res.json()["email"] == "csm.new@one.test"
+
+            dup_user_res = client.post(
+                "/api/users",
+                json={
+                    "email": "csm.new@one.test",
+                    "full_name": "Duplicate",
+                    "password": USER_PASSWORD,
+                    "role": "Viewer",
+                },
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert dup_user_res.status_code == 409
+
+            new_user_tok = _login(client, "csm.new@one.test", tenant_id="t-one")
+            assert (
+                client.get("/api/auth/me", headers=_auth_headers(new_user_tok)).json()["role"]
+                == "CSM"
+            )
+
+            assert (
+                client.patch(
+                    f"/api/users/{new_user_id}",
+                    json={"role": "Viewer"},
+                    headers=_auth_headers(two_admin_tok),
+                ).status_code
+                == 403
+            )
+
+            patched_user = client.patch(
+                f"/api/users/{new_user_id}",
+                json={"role": "Analyst", "is_active": False},
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert patched_user.status_code == 200
+            assert patched_user.json()["role"] == "Analyst"
+            assert patched_user.json()["is_active"] is False
+
+            # Verify immutable AuditLog entries recorded for both pricing rules and RBAC actions.
+            pricing_audit = client.get(
+                "/api/audit",
+                params={"module": "pricing"},
+                headers=_auth_headers(one_admin_tok),
+            ).json()["items"]
+            pricing_actions = {item["action"] for item in pricing_audit}
+            assert {"rule.created", "rule.updated", "rule.deactivated"}.issubset(pricing_actions)
+
+            rbac_audit = client.get(
+                "/api/audit",
+                params={"module": "rbac"},
+                headers=_auth_headers(one_admin_tok),
+            ).json()["items"]
+            rbac_actions = {item["action"] for item in rbac_audit}
+            assert {"user.created", "user.updated"}.issubset(rbac_actions)
     finally:
         olap_repo.close()
         asyncio.run(db_manager.dispose())

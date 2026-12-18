@@ -409,3 +409,77 @@ async def test_cascading_idempotency_keys_stay_within_varchar_128(
     )
     assert len(logs) == 3
     assert all(log.idempotency_key is not None and len(log.idempotency_key) <= 128 for log in logs)
+
+
+async def test_worker_idempotency_keys_stay_within_varchar_128(
+    db_session: AsyncSession,
+    olap_repo: DuckDBOLAPRepository,
+) -> None:
+    """Verify worker scan & churn precompute bound long idempotency keys to <=128 chars."""
+    tenant = await _create_tenant(db_session, slug="worker-long-key-tenant")
+    ref_date = date(2026, 7, 1)
+    long_metric = "metric_" + ("x" * 130)
+    _seed_margin_drop_series(olap_repo, tenant.id, target_date=ref_date)
+
+    # Insert 15 days of long_metric ending with a dramatic spike on ref_date.
+    from app.repositories.olap import KPIFactRecord
+
+    facts = [
+        KPIFactRecord(
+            tenant_id=tenant.id,
+            metric_date=ref_date - timedelta(days=offset),
+            metric_name=long_metric,
+            region="na",
+            channel="direct",
+            segment="enterprise",
+            plan_tier="enterprise",
+            metric_value=5000.0 if offset == 0 else 100.0 + (offset % 3),
+        )
+        for offset in range(15)
+    ]
+    olap_repo.upsert_kpi_facts(facts)
+
+    bus = CrossModuleEventBus(db_session, olap_repo=olap_repo, lookback_days=20)
+    scan_res = await run_kpi_anomaly_scan(
+        db_session,
+        olap_repo,
+        bus,
+        tenant_id=tenant.id,
+        metric_names=[long_metric],
+        lookback_days=20,
+        reference_date=ref_date,
+    )
+    assert scan_res.anomalies_detected >= 1
+    assert scan_res.events_published >= 1
+
+    # Second identical run deduplicates cleanly using the same bounded digest key.
+    repeat_res = await run_kpi_anomaly_scan(
+        db_session,
+        olap_repo,
+        bus,
+        tenant_id=tenant.id,
+        metric_names=[long_metric],
+        lookback_days=20,
+        reference_date=ref_date,
+    )
+    assert repeat_res.events_deduplicated == scan_res.events_published
+
+    logs = (
+        (
+            await db_session.execute(
+                select(AuditLog).where(
+                    AuditLog.tenant_id == tenant.id,
+                    AuditLog.module == "kpis",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(logs) >= 1
+    assert all(
+        log.idempotency_key is not None
+        and log.idempotency_key.startswith("wscan:")
+        and len(log.idempotency_key) <= 128
+        for log in logs
+    )

@@ -3,13 +3,34 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.core.security import Role
 from app.engines.churn_decision import ChurnExplanation, CounterfactualRecourse
 from app.engines.kpi_anomaly import AnomalyPoint, DetectionMethod, ParetoContributor
+
+StrippedEmail = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=3, max_length=320),
+]
+NonBlankShort = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=128),
+]
+NonBlankScope = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=64),
+]
+NonBlankTitle = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+]
+NonBlankText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+]
 
 # ---------------------------------------------------------------------------
 # Auth
@@ -21,13 +42,43 @@ class LoginRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    email: str = Field(min_length=3, max_length=320)
+    email: StrippedEmail
     password: str = Field(min_length=1, max_length=512)
-    tenant_id: str | None = Field(default=None, min_length=1, max_length=36)
+    tenant_id: NonBlankShort | None = Field(default=None, max_length=36)
+
+
+class UserCreateRequest(BaseModel):
+    """Admin payload to provision a tenant-scoped user account."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: StrippedEmail
+    full_name: NonBlankTitle
+    password: str = Field(min_length=8, max_length=512)
+    role: Role
+
+    @field_validator("email")
+    @classmethod
+    def _validate_and_normalize_email(cls, value: str) -> str:
+        normalized = value.lower()
+        local, sep, domain = normalized.partition("@")
+        if not sep or not local or "." not in domain or any(ch.isspace() for ch in normalized):
+            raise ValueError("Provide a valid email address.")
+        return normalized
+
+
+class UserUpdateRequest(BaseModel):
+    """Admin payload to update a user's display name, RBAC role, or activation state."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: NonBlankTitle | None = None
+    role: Role | None = None
+    is_active: bool | None = None
 
 
 class UserProfileResponse(BaseModel):
-    """Authenticated user profile returned by `/api/auth/me` and login."""
+    """Authenticated user profile returned by `/api/auth/me`, `/api/users`, and login."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -37,6 +88,13 @@ class UserProfileResponse(BaseModel):
     full_name: str
     role: Role
     is_active: bool = True
+
+
+class UserListResponse(BaseModel):
+    """Tenant-scoped RBAC user directory response."""
+
+    tenant_id: str
+    items: list[UserProfileResponse]
 
 
 class TokenResponse(BaseModel):
@@ -130,9 +188,9 @@ class InvestigationCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    anomaly_id: str = Field(min_length=1, max_length=128)
-    kpi_name: str = Field(min_length=1, max_length=128)
-    title: str = Field(min_length=1, max_length=255)
+    anomaly_id: NonBlankShort
+    kpi_name: NonBlankShort
+    title: NonBlankTitle
     summary: str | None = None
     severity: Literal["info", "warning", "low", "medium", "high", "critical"] = "medium"
     dimension_slice: dict[str, Any] = Field(default_factory=dict)
@@ -211,8 +269,8 @@ class InterventionCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    account_id: str = Field(min_length=1, max_length=128)
-    playbook_name: str = Field(min_length=1, max_length=255)
+    account_id: NonBlankShort
+    playbook_name: NonBlankTitle
     assigned_to: str | None = Field(default=None, max_length=36)
     expected_save_value: float = Field(default=0.0, ge=0.0)
     churn_probability: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -248,6 +306,42 @@ class InterventionResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Pricing & Margin Guardrails
 # ---------------------------------------------------------------------------
+
+
+class GuardrailRuleCreateRequest(BaseModel):
+    """Admin request payload to create a pricing guardrail rule."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: NonBlankTitle
+    description: str | None = Field(default=None, max_length=1000)
+    channel: NonBlankScope = "all"
+    segment: NonBlankScope = "all"
+    plan_tier: NonBlankScope = "all"
+    min_gross_margin_pct: float = Field(ge=0.0, le=100.0)
+    max_discount_pct: float = Field(ge=0.0, le=100.0)
+    cost_floor: float = Field(ge=0.0)
+    requires_approval: bool = True
+    is_active: bool = True
+    rationale: str | None = Field(default=None, max_length=1000)
+
+
+class GuardrailRuleUpdateRequest(BaseModel):
+    """Admin request payload to update or toggle an existing pricing guardrail rule."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: NonBlankTitle | None = None
+    description: str | None = Field(default=None, max_length=1000)
+    channel: NonBlankScope | None = None
+    segment: NonBlankScope | None = None
+    plan_tier: NonBlankScope | None = None
+    min_gross_margin_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    max_discount_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    cost_floor: float | None = Field(default=None, ge=0.0)
+    requires_approval: bool | None = None
+    is_active: bool | None = None
+    rationale: str | None = Field(default=None, max_length=1000)
 
 
 class GuardrailRuleResponse(BaseModel):
@@ -312,14 +406,14 @@ class OverrideCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    account_id: str = Field(min_length=1, max_length=128)
+    account_id: NonBlankShort
     sku_id: str | None = Field(default=None, max_length=128)
     rule_id: str | None = Field(default=None, max_length=36)
     current_price: float = Field(gt=0.0)
     proposed_price: float = Field(ge=0.0)
     cost_floor: float = Field(ge=0.0)
     projected_margin_pct: float
-    rationale: str = Field(min_length=1)
+    rationale: NonBlankText
     correlation_id: str | None = Field(default=None, max_length=64)
 
 
@@ -329,7 +423,7 @@ class ApprovalDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: Literal["approved", "rejected"]
-    review_note: str = Field(min_length=1)
+    review_note: NonBlankText
     correlation_id: str | None = Field(default=None, max_length=64)
 
 
@@ -403,10 +497,10 @@ class ConnectorCreateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=255)
+    name: NonBlankTitle
     connector_type: Literal["csv", "postgres", "rest"]
     config_json: dict[str, Any] = Field(default_factory=dict)
-    refresh_schedule: str = Field(default="0 * * * *", min_length=1, max_length=64)
+    refresh_schedule: NonBlankScope = "0 * * * *"
     is_enabled: bool = True
 
 

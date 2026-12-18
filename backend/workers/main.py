@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.database import DatabaseManager
+from app.dependencies import build_olap_repository
 from app.engines.churn_decision import (
     ChurnAccountInput,
     ChurnDecisionEngine,
@@ -25,10 +26,13 @@ from app.engines.event_bus import (
     AnomalyDetectedEvent,
     ChurnRiskSpikedEvent,
     CrossModuleEventBus,
+    bounded_idempotency_key,
 )
 from app.engines.kpi_anomaly import KPIAnomalyEngine
 from app.models.oltp import Tenant
-from app.repositories.olap import AccountSnapshot, DuckDBOLAPRepository
+from app.repositories import AccountSnapshot, ClickHouseOLAPRepository, DuckDBOLAPRepository
+
+OLAPAdapter = DuckDBOLAPRepository | ClickHouseOLAPRepository
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +81,7 @@ def _snapshot_to_churn_input(snapshot: AccountSnapshot) -> ChurnAccountInput:
 
 async def run_kpi_anomaly_scan(
     session: AsyncSession,
-    olap_repo: DuckDBOLAPRepository,
+    olap_repo: OLAPAdapter,
     event_bus: CrossModuleEventBus,
     *,
     tenant_id: str,
@@ -110,7 +114,13 @@ async def run_kpi_anomaly_scan(
             event = AnomalyDetectedEvent(
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
-                idempotency_key=f"worker-scan:{tenant_id}:{metric_name}:{point.metric_date.isoformat()}",
+                idempotency_key=bounded_idempotency_key(
+                    "worker-scan",
+                    tenant_id,
+                    metric_name,
+                    point.metric_date.isoformat(),
+                    prefix="wscan",
+                ),
                 anomaly_id=anomaly_id,
                 metric_name=metric_name,
                 metric_date=point.metric_date,
@@ -140,7 +150,7 @@ async def run_kpi_anomaly_scan(
 
 
 async def run_churn_precompute(
-    olap_repo: DuckDBOLAPRepository,
+    olap_repo: OLAPAdapter,
     *,
     tenant_id: str,
     registry_dir: str | Path,
@@ -214,8 +224,12 @@ async def run_churn_precompute(
             spike_event = ChurnRiskSpikedEvent(
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
-                idempotency_key=(
-                    f"worker-churn:{tenant_id}:{orig.account_id}:{effective_snapshot_date.isoformat()}"
+                idempotency_key=bounded_idempotency_key(
+                    "worker-churn",
+                    tenant_id,
+                    orig.account_id,
+                    effective_snapshot_date.isoformat(),
+                    prefix="wchurn",
                 ),
                 account_id=orig.account_id,
                 account_name=orig.account_name,
@@ -244,7 +258,7 @@ async def run_once(
     *,
     settings: Settings | None = None,
     session: AsyncSession | None = None,
-    olap_repo: DuckDBOLAPRepository | None = None,
+    olap_repo: OLAPAdapter | None = None,
     tenant_slug: str = "acme-saas",
     lookback_days: int = 90,
     reference_date: date | None = None,
@@ -255,7 +269,7 @@ async def run_once(
     owns_olap = olap_repo is None
 
     db_manager = DatabaseManager(cfg.database_url) if owns_db else None
-    repo = olap_repo if olap_repo is not None else DuckDBOLAPRepository(db_path=cfg.olap_db_path)
+    repo = olap_repo if olap_repo is not None else build_olap_repository(cfg)
 
     try:
         repo.ensure_schema()
@@ -281,7 +295,7 @@ async def run_once(
                 reference_date=reference_date,
             )
     finally:
-        if owns_olap:
+        if owns_olap and isinstance(repo, (DuckDBOLAPRepository, ClickHouseOLAPRepository)):
             repo.close()
         if db_manager is not None:
             await db_manager.dispose()
@@ -289,7 +303,7 @@ async def run_once(
 
 async def _execute_cycle(
     session: AsyncSession,
-    olap_repo: DuckDBOLAPRepository,
+    olap_repo: OLAPAdapter,
     *,
     cfg: Settings,
     tenant_slug: str,

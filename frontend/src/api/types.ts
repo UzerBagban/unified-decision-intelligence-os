@@ -17,6 +17,19 @@ export interface LoginRequest {
   tenant_id?: string | null;
 }
 
+export interface UserCreateRequest {
+  email: string;
+  full_name: string;
+  password: string;
+  role: Role;
+}
+
+export interface UserUpdateRequest {
+  full_name?: string | null;
+  role?: Role | null;
+  is_active?: boolean | null;
+}
+
 export interface UserProfileResponse {
   user_id: string;
   tenant_id: string;
@@ -24,6 +37,11 @@ export interface UserProfileResponse {
   full_name: string;
   role: Role;
   is_active: boolean;
+}
+
+export interface UserListResponse {
+  tenant_id: string;
+  items: UserProfileResponse[];
 }
 
 export interface TokenResponse {
@@ -288,6 +306,34 @@ export interface InterventionResponse {
 // ---------------------------------------------------------------------------
 // Pricing & Margin Guardrails
 // ---------------------------------------------------------------------------
+
+export interface GuardrailRuleCreateRequest {
+  name: string;
+  description?: string | null;
+  channel?: string;
+  segment?: string;
+  plan_tier?: string;
+  min_gross_margin_pct: number;
+  max_discount_pct: number;
+  cost_floor: number;
+  requires_approval?: boolean;
+  is_active?: boolean;
+  rationale?: string | null;
+}
+
+export interface GuardrailRuleUpdateRequest {
+  name?: string | null;
+  description?: string | null;
+  channel?: string | null;
+  segment?: string | null;
+  plan_tier?: string | null;
+  min_gross_margin_pct?: number | null;
+  max_discount_pct?: number | null;
+  cost_floor?: number | null;
+  requires_approval?: boolean | null;
+  is_active?: boolean | null;
+  rationale?: string | null;
+}
 
 export interface GuardrailRuleResponse {
   id: string;

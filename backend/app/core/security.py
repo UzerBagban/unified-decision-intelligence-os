@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -115,9 +115,20 @@ def decode_access_token(token: str, settings: Settings | None = None) -> Current
         ) from exc
 
 
+def get_active_settings(request: Request) -> Settings:
+    """Resolve overridden test settings, app-scoped settings, or cached process settings."""
+    override = request.app.dependency_overrides.get(get_settings)
+    if override is not None:
+        return cast(Settings, override())
+    state_settings = getattr(request.app.state, "settings", None)
+    if isinstance(state_settings, Settings):
+        return state_settings
+    return get_settings()
+
+
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
-    settings: Annotated[Settings, Depends(get_settings)],
+    settings: Annotated[Settings, Depends(get_active_settings)],
 ) -> CurrentUser:
     """FastAPI dependency extracting and validating the authenticated bearer user."""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:

@@ -1,5 +1,6 @@
 """Repository abstractions and storage adapters."""
 
+from app.repositories.clickhouse import ClickHouseOLAPRepository
 from app.repositories.olap import (
     ALLOWED_DIMENSIONS,
     AccountSnapshot,
@@ -16,6 +17,7 @@ from app.repositories.olap import (
 __all__ = [
     "ALLOWED_DIMENSIONS",
     "AccountSnapshot",
+    "ClickHouseOLAPRepository",
     "DuckDBOLAPRepository",
     "KPIFactRecord",
     "KPISeriesPoint",

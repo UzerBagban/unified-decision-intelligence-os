@@ -6,10 +6,10 @@ import { EmptyState, ErrorState, LoadingState } from '../components/DataState';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { useWorkspace } from '../context/WorkspaceContext';
 
-type ModuleFilter = 'all' | 'pricing' | 'kpis' | 'churn' | 'connectors';
+type ModuleFilter = 'all' | 'pricing' | 'kpis' | 'churn' | 'connectors' | 'rbac';
 type SeverityFilter = 'all' | 'info' | 'warning' | 'critical' | 'high' | 'medium' | 'low';
 
-const MODULE_OPTIONS: ModuleFilter[] = ['all', 'pricing', 'kpis', 'churn', 'connectors'];
+const MODULE_OPTIONS: ModuleFilter[] = ['all', 'pricing', 'kpis', 'churn', 'connectors', 'rbac'];
 const SEVERITY_OPTIONS: SeverityFilter[] = [
   'all',
   'info',
