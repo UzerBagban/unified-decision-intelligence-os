@@ -289,6 +289,19 @@ export function ChurnQueuePage() {
         {queueAnnouncement}
       </div>
 
+      {queueError ? (
+        <div
+          role="alert"
+          className="udios-banner udios-banner--critical"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}
+        >
+          <span>{queueError}</span>
+          <button type="button" className="udios-btn udios-btn--secondary" onClick={handleRefresh}>
+            Retry
+          </button>
+        </div>
+      ) : null}
+
       {items.length === 0 ? (
         <EmptyState
           title="No at-risk accounts in queue"

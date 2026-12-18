@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
@@ -104,6 +106,15 @@ class _AccountReaderProtocol(OLAPRepositoryProtocol, Protocol):
     def get_accounts(self, tenant_id: str) -> list[AccountSnapshot]:
         """Return latest account snapshots for a tenant."""
         ...
+
+
+def _bounded_child_key(parent_key: str, suffix: str) -> str:
+    """Build a deterministic key bounded to `AuditLog.idempotency_key` (<=128 chars)."""
+    candidate = f"{parent_key}:{suffix}"
+    if len(candidate) <= 128:
+        return candidate
+    digest = hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+    return f"evt:{digest}"
 
 
 def _event_audit_fields(event: AnyDomainEvent) -> tuple[str, str, str, str, str]:
@@ -220,7 +231,8 @@ class CrossModuleEventBus:
 
         end_date = event.metric_date or date.today()
         start_date = end_date - timedelta(days=self._lookback_days)
-        report = self._kpi_engine.detect_from_repository(
+        report = await asyncio.to_thread(
+            self._kpi_engine.detect_from_repository,
             tenant_id=event.tenant_id,
             metric_name=_DEFAULT_MARGIN_METRIC,
             start_date=start_date,
@@ -243,9 +255,9 @@ class CrossModuleEventBus:
         anomaly_event = AnomalyDetectedEvent(
             tenant_id=event.tenant_id,
             correlation_id=event.correlation_id,
-            idempotency_key=(
-                f"{event.idempotency_key}:anomaly:{_DEFAULT_MARGIN_METRIC}:"
-                f"{latest_drop.metric_date.isoformat()}"
+            idempotency_key=_bounded_child_key(
+                event.idempotency_key,
+                f"anomaly:{_DEFAULT_MARGIN_METRIC}:{latest_drop.metric_date.isoformat()}",
             ),
             anomaly_id=anomaly_id,
             metric_name=_DEFAULT_MARGIN_METRIC,
@@ -280,7 +292,7 @@ class CrossModuleEventBus:
         if self._olap_repo is None:
             return []
 
-        accounts = self._olap_repo.get_accounts(event.tenant_id)
+        accounts = await asyncio.to_thread(self._olap_repo.get_accounts, event.tenant_id)
         if not accounts:
             return []
 
@@ -300,7 +312,9 @@ class CrossModuleEventBus:
             spike_event = ChurnRiskSpikedEvent(
                 tenant_id=event.tenant_id,
                 correlation_id=event.correlation_id,
-                idempotency_key=f"{event.idempotency_key}:churn:{acct.account_id}",
+                idempotency_key=_bounded_child_key(
+                    event.idempotency_key, f"churn:{acct.account_id}"
+                ),
                 account_id=acct.account_id,
                 account_name=acct.account_name,
                 previous_probability=acct.churn_probability,

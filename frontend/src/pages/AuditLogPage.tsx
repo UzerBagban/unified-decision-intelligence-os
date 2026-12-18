@@ -42,7 +42,17 @@ export function AuditLogPage() {
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
   const [actorEmailFilter, setActorEmailFilter] = useState<string>('');
   const [correlationFilter, setCorrelationFilter] = useState<string>('');
+  const [debouncedActorEmail, setDebouncedActorEmail] = useState<string>('');
+  const [debouncedCorrelation, setDebouncedCorrelation] = useState<string>('');
   const [applyDateRange, setApplyDateRange] = useState<boolean>(true);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedActorEmail(actorEmailFilter);
+      setDebouncedCorrelation(correlationFilter);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [actorEmailFilter, correlationFilter]);
 
   const [entries, setEntries] = useState<AuditLogEntryResponse[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -67,8 +77,8 @@ export function AuditLogPage() {
       .list({
         module: moduleFilter === 'all' ? undefined : moduleFilter,
         severity: severityFilter === 'all' ? undefined : severityFilter,
-        actor_email: actorEmailFilter.trim() || undefined,
-        correlation_id: correlationFilter.trim() || undefined,
+        actor_email: debouncedActorEmail.trim() || undefined,
+        correlation_id: debouncedCorrelation.trim() || undefined,
         start_date: applyDateRange ? dateRange.startDate : undefined,
         end_date: applyDateRange ? dateRange.endDate : undefined,
         limit: 200,
@@ -103,8 +113,8 @@ export function AuditLogPage() {
     token,
     moduleFilter,
     severityFilter,
-    actorEmailFilter,
-    correlationFilter,
+    debouncedActorEmail,
+    debouncedCorrelation,
     applyDateRange,
     dateRange.startDate,
     dateRange.endDate,

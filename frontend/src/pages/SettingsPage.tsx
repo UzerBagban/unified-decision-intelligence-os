@@ -30,7 +30,7 @@ const RBAC_MATRIX: RbacCapability[] = [
     capability: 'Overview & KPI Anomaly Explorer',
     Viewer: 'Read-only',
     Analyst: 'Read + Open Investigations',
-    CSM: 'Read-only',
+    CSM: 'Read + Open Investigations',
     Admin: 'Full access',
   },
   {
@@ -87,6 +87,7 @@ export function SettingsPage() {
     isAuthLoading,
     isDemoAuthEnabled,
     authError,
+    sessionNotice,
     dateRange,
     login,
     logout,
@@ -107,6 +108,7 @@ export function SettingsPage() {
   const [connectorsError, setConnectorsError] = useState<string | null>(null);
   const [connectorsRefreshTick, setConnectorsRefreshTick] = useState<number>(0);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Create connector form state
   const [newName, setNewName] = useState<string>('');
@@ -227,8 +229,11 @@ export function SettingsPage() {
   }
 
   async function handleSyncConnector(connector: ConnectorResponse) {
+    if (!connector.is_enabled) {
+      return;
+    }
     setSyncingId(connector.id);
-    setConnectorsError(null);
+    setSyncError(null);
     try {
       const result = await apiClient.connectors.sync(connector.id);
       setLiveStatus(
@@ -237,7 +242,7 @@ export function SettingsPage() {
       triggerConnectorsReload();
     } catch (err: unknown) {
       const message = err instanceof ApiError ? err.detail : 'Connector sync failed.';
-      setConnectorsError(message);
+      setSyncError(message);
     } finally {
       setSyncingId(null);
     }
@@ -255,7 +260,7 @@ export function SettingsPage() {
         </p>
       </header>
 
-      {liveStatus ? (
+      {(liveStatus || sessionNotice) ? (
         <div
           role="status"
           style={{
@@ -272,7 +277,7 @@ export function SettingsPage() {
           }}
         >
           <CheckCircle2 size={16} aria-hidden="true" />
-          <span>{liveStatus}</span>
+          <span>{liveStatus || sessionNotice}</span>
         </div>
       ) : null}
 
@@ -491,6 +496,11 @@ export function SettingsPage() {
           />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            {syncError ? (
+              <div className="udios-banner udios-banner--critical" role="alert">
+                {syncError}
+              </div>
+            ) : null}
             {connectorsLoading ? (
               <LoadingState message="Loading configured data connectors..." />
             ) : connectorsError ? (
@@ -544,12 +554,14 @@ export function SettingsPage() {
                             type="button"
                             className="udios-btn udios-btn--secondary"
                             style={{ padding: '0.3rem 0.65rem', fontSize: '0.8125rem' }}
-                            disabled={!canSync || syncingId === connector.id}
+                            disabled={!canSync || !connector.is_enabled || syncingId === connector.id}
                             onClick={() => void handleSyncConnector(connector)}
                             title={
-                              canSync
-                                ? 'Trigger connector sync'
-                                : 'Admin or Analyst role required to sync'
+                              !connector.is_enabled
+                                ? 'Connector is paused'
+                                : canSync
+                                  ? 'Trigger connector sync'
+                                  : 'Admin or Analyst role required to sync'
                             }
                           >
                             <RefreshCw size={14} aria-hidden="true" />

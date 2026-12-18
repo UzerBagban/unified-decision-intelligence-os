@@ -342,3 +342,70 @@ async def test_workers_scan_precompute_and_run_once(
         ),
         AnomalyDetectedEvent,
     )
+
+
+async def test_cascading_idempotency_keys_stay_within_varchar_128(
+    db_session: AsyncSession,
+    olap_repo: DuckDBOLAPRepository,
+) -> None:
+    """Verify UUID-length breach/account keys stay <=128 chars in AuditLog.idempotency_key."""
+    tenant = await _create_tenant(db_session, slug="long-key-tenant")
+    ref_date = date(2026, 6, 15)
+    _seed_margin_drop_series(olap_repo, tenant.id, channel="partner", target_date=ref_date)
+
+    long_account_id = "11111111-2222-3333-4444-555555555555-extra-segment"
+    olap_repo.upsert_account_snapshots(
+        [
+            AccountSnapshot(
+                tenant_id=tenant.id,
+                account_id=long_account_id,
+                account_name="Long UUID Account",
+                snapshot_date=ref_date,
+                region="emea",
+                channel="partner",
+                segment="mid_market",
+                plan_tier="growth",
+                arr=120_000.0,
+                churn_probability=0.82,
+                saveability=0.75,
+                expected_save_value=73_800.0,
+                usage_score=30.0,
+                tenure_months=12,
+                seats=40,
+                discount_pct=20.0,
+                top_driver="support_response_hrs",
+            )
+        ]
+    )
+
+    bus = CrossModuleEventBus(db_session, olap_repo=olap_repo, lookback_days=30)
+    breach = GuardrailBreachedEvent(
+        tenant_id=tenant.id,
+        correlation_id="corr-long-key",
+        idempotency_key="pricing:guardrail.breached:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        rule_id="rule-partner-1",
+        sku_id="sku-ml-02",
+        channel="partner",
+        account_id=long_account_id,
+        proposed_price=500.0,
+        cost_floor=560.0,
+        projected_margin_pct=45.0,
+        min_gross_margin_pct=58.0,
+        metric_date=ref_date,
+    )
+    res = await bus.publish(breach, actor_email="analyst@udios.local", actor_role="Analyst")
+    await db_session.commit()
+
+    assert "anomaly.detected" in res.cascaded_events
+    assert "churn.risk_spiked" in res.cascaded_events
+    logs = (
+        (
+            await db_session.execute(
+                select(AuditLog).where(AuditLog.correlation_id == "corr-long-key")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(logs) == 3
+    assert all(log.idempotency_key is not None and len(log.idempotency_key) <= 128 for log in logs)

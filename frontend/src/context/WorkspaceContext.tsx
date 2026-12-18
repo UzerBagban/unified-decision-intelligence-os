@@ -23,6 +23,8 @@ export interface WorkspaceContextValue {
   isAuthLoading: boolean;
   isDemoAuthEnabled: boolean;
   authError: string | null;
+  sessionNotice: string | null;
+  clearSessionNotice: () => void;
   dateRange: DateRange;
   setDateRange: (range: DateRange) => void;
   login: (payload: LoginRequest) => Promise<UserProfileResponse>;
@@ -132,18 +134,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const initialToken = readStoredToken();
-  if (initialToken) {
-    setApiToken(initialToken);
-  }
-
-  const [token, setToken] = useState<string | null>(initialToken);
-  const [user, setUser] = useState<UserProfileResponse | null>(
-    initialToken ? readStoredUser() : null,
+  const [token, setToken] = useState<string | null>(() => {
+    const stored = readStoredToken();
+    setApiToken(stored);
+    return stored;
+  });
+  const [user, setUser] = useState<UserProfileResponse | null>(() =>
+    readStoredToken() ? readStoredUser() : null,
   );
-  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(Boolean(initialToken));
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(() => Boolean(readStoredToken()));
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [dateRange, setDateRange] = useState<DateRange>(getDefaultDateRange);
+
+  const clearSessionNotice = useCallback(() => {
+    setSessionNotice(null);
+  }, []);
 
   useEffect(() => {
     if (!token) {
@@ -193,6 +199,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setApiToken(res.access_token);
       setToken(res.access_token);
       setUser(res.user);
+      setSessionNotice(`Signed in as ${res.user.full_name} (${res.user.role}).`);
       persistAuth(res.access_token, res.user);
       return res.user;
     } catch (err: unknown) {
@@ -209,6 +216,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setUser(null);
     setAuthError(null);
+    setSessionNotice(null);
     persistAuth(null, null);
   }, []);
 
@@ -285,6 +293,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       isAuthLoading,
       isDemoAuthEnabled: IS_DEMO_AUTH_ENABLED,
       authError,
+      sessionNotice,
+      clearSessionNotice,
       dateRange,
       setDateRange,
       login,
@@ -302,6 +312,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       token,
       isAuthLoading,
       authError,
+      sessionNotice,
+      clearSessionNotice,
       dateRange,
       login,
       logout,

@@ -6,12 +6,14 @@ import asyncio
 import csv
 import io
 import ipaddress
+import json
+import math
 import re
 import socket
 import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated, Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -52,6 +54,21 @@ _REST_URL_KEYS: tuple[str, ...] = ("url", "endpoint", "base_url")
 _OBFUSCATED_IP_SEGMENT_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)$")
 
 
+def _scrub_url_userinfo(raw_url: str) -> str:
+    """Strip embedded user:pass@ credentials from URL strings before returning."""
+    try:
+        parsed = urlparse(raw_url)
+    except ValueError:
+        return raw_url
+    if parsed.username is None and parsed.password is None:
+        return raw_url
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"***@{host}:{parsed.port}" if parsed.port else f"***@{host}"
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
 def _mask_secrets(value: Any) -> Any:
     """Recursively mask secret values inside connector `config_json` payloads."""
     if isinstance(value, dict):
@@ -60,6 +77,8 @@ def _mask_secrets(value: Any) -> Any:
             key_lower = str(key).lower()
             if any(marker in key_lower for marker in _SENSITIVE_KEY_MARKERS):
                 masked[key] = "***" if item not in (None, "") else item
+            elif key_lower in _REST_URL_KEYS and isinstance(item, str):
+                masked[key] = _scrub_url_userinfo(item)
             else:
                 masked[key] = _mask_secrets(item)
         return masked
@@ -119,6 +138,12 @@ async def _validate_single_rest_url(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Unsupported URL scheme {parsed.scheme!r}; only http and https are allowed.",
+        )
+
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="REST connector URL must not contain embedded userinfo credentials.",
         )
 
     hostname = parsed.hostname
@@ -227,6 +252,11 @@ def _parse_kpi_records_from_rows(
         metric_name = str(raw.get("metric_name", "")).strip()
         if not metric_name:
             raise ValueError("KPI record must include metric_name.")
+        if "metric_value" not in raw:
+            raise ValueError("KPI record must include metric_value.")
+        metric_value = float(raw["metric_value"])
+        if not math.isfinite(metric_value):
+            raise ValueError("KPI metric_value must be a finite number.")
         facts.append(
             KPIFactRecord(
                 tenant_id=tenant_id,
@@ -236,7 +266,7 @@ def _parse_kpi_records_from_rows(
                 channel=str(raw.get("channel", "direct")).strip() or "direct",
                 segment=str(raw.get("segment", "enterprise")).strip() or "enterprise",
                 plan_tier=str(raw.get("plan_tier", "enterprise")).strip() or "enterprise",
-                metric_value=float(raw["metric_value"]),
+                metric_value=metric_value,
             )
         )
     return facts
@@ -350,45 +380,63 @@ async def sync_connector(
     sync_message = f"Connector '{connector.name}' synced successfully."
     cfg = connector.config_json if isinstance(connector.config_json, dict) else {}
 
-    if connector.connector_type == "rest":
-        target_url = await _validate_rest_connector_url(
-            cfg,
-            fail_on_dns_error=bool(cfg.get("live_fetch")),
-        )
-        if cfg.get("live_fetch"):
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(5.0),
-                follow_redirects=False,
-            ) as client:
-                resp = await client.get(target_url)
-                resp.raise_for_status()
-                if len(resp.content) > _MAX_REST_PAYLOAD_BYTES:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail="REST connector response exceeded 1 MB payload limit.",
-                    )
-                body = resp.json()
-                raw_rows = body.get("records", []) if isinstance(body, dict) else body
-                if isinstance(raw_rows, list) and raw_rows:
-                    facts = _parse_kpi_records_from_rows(current_user.tenant_id, raw_rows)
-                    await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
-                    records_processed = len(facts)
-        elif isinstance(cfg.get("records"), list) and cfg["records"]:
-            facts = _parse_kpi_records_from_rows(current_user.tenant_id, cfg["records"])
-            await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
-            records_processed = len(facts)
-    elif connector.connector_type == "csv":
-        csv_content = cfg.get("csv_content")
-        if isinstance(csv_content, str) and csv_content.strip():
-            reader = csv.DictReader(io.StringIO(csv_content))
-            facts = _parse_kpi_records_from_rows(current_user.tenant_id, list(reader))
-            if facts:
+    try:
+        if connector.connector_type == "rest":
+            target_url = await _validate_rest_connector_url(
+                cfg,
+                fail_on_dns_error=bool(cfg.get("live_fetch")),
+            )
+            if cfg.get("live_fetch"):
+                async with (
+                    httpx.AsyncClient(
+                        timeout=httpx.Timeout(5.0),
+                        follow_redirects=False,
+                    ) as client,
+                    client.stream("GET", target_url) as resp,
+                ):
+                    resp.raise_for_status()
+                    chunks: list[bytes] = []
+                    total_bytes = 0
+                    async for chunk in resp.aiter_bytes():
+                        total_bytes += len(chunk)
+                        if total_bytes > _MAX_REST_PAYLOAD_BYTES:
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="REST connector response exceeded 1 MB payload limit.",
+                            )
+                        chunks.append(chunk)
+                    body = json.loads(b"".join(chunks).decode("utf-8"))
+                    raw_rows = body.get("records", []) if isinstance(body, dict) else body
+                    if isinstance(raw_rows, list) and raw_rows:
+                        facts = _parse_kpi_records_from_rows(current_user.tenant_id, raw_rows)
+                        await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
+                        records_processed = len(facts)
+            elif isinstance(cfg.get("records"), list) and cfg["records"]:
+                facts = _parse_kpi_records_from_rows(current_user.tenant_id, cfg["records"])
                 await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
                 records_processed = len(facts)
-        elif isinstance(cfg.get("records"), list) and cfg["records"]:
-            facts = _parse_kpi_records_from_rows(current_user.tenant_id, cfg["records"])
-            await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
-            records_processed = len(facts)
+        elif connector.connector_type == "csv":
+            csv_content = cfg.get("csv_content")
+            if isinstance(csv_content, str) and csv_content.strip():
+                reader = csv.DictReader(io.StringIO(csv_content))
+                facts = _parse_kpi_records_from_rows(current_user.tenant_id, list(reader))
+                if facts:
+                    await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
+                    records_processed = len(facts)
+            elif isinstance(cfg.get("records"), list) and cfg["records"]:
+                facts = _parse_kpi_records_from_rows(current_user.tenant_id, cfg["records"])
+                await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
+                records_processed = len(facts)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"REST connector upstream fetch failed: {exc}",
+        ) from exc
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid connector payload: {exc}",
+        ) from exc
 
     synced_at = datetime.now(UTC)
     connector.last_synced_at = synced_at

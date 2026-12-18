@@ -46,9 +46,15 @@ async def list_audit_logs(
     if severity is not None and severity.strip():
         conditions.append(AuditLog.severity == severity.strip())
     if actor_email is not None and actor_email.strip():
-        conditions.append(func.lower(AuditLog.actor_email) == actor_email.strip().lower())
+        escaped_actor = (
+            actor_email.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        conditions.append(AuditLog.actor_email.ilike(f"%{escaped_actor}%", escape="\\"))
     if correlation_id is not None and correlation_id.strip():
-        conditions.append(AuditLog.correlation_id == correlation_id.strip())
+        escaped_corr = (
+            correlation_id.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        conditions.append(AuditLog.correlation_id.ilike(f"%{escaped_corr}%", escape="\\"))
     if start_date is not None:
         start_dt = datetime(start_date.year, start_date.month, start_date.day, tzinfo=UTC)
         conditions.append(AuditLog.created_at >= start_dt)

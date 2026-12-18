@@ -881,6 +881,60 @@ def test_cross_tenant_isolation_fk_and_server_override_recompute(
                 ).status_code
                 == 403
             )
+
+            # Whitespace-only metric_name returns 422 instead of 500
+            assert (
+                client.get(
+                    "/api/kpis/series",
+                    params={"metric_name": "   "},
+                    headers=_auth_headers(alpha_tok),
+                ).status_code
+                == 422
+            )
+
+            # Substring audit search works case-insensitively
+            sub_audit = client.get(
+                "/api/audit",
+                params={"actor_email": "alpha.test"},
+                headers=_auth_headers(alpha_tok),
+            )
+            assert sub_audit.status_code == 200
+            assert sub_audit.json()["total_count"] >= 1
+
+            # Connector URL userinfo credentials & non-finite CSV values rejected with 422
+            userinfo_conn = client.post(
+                "/api/connectors",
+                json={
+                    "name": "Leaky URL",
+                    "connector_type": "rest",
+                    "config_json": {"url": "https://svc:plainpass@api.example.com/v1"},
+                },
+                headers=_auth_headers(alpha_tok),
+            )
+            assert userinfo_conn.status_code == 422
+
+            nan_csv_conn = client.post(
+                "/api/connectors",
+                json={
+                    "name": "NaN CSV",
+                    "connector_type": "csv",
+                    "config_json": {
+                        "csv_content": (
+                            "metric_date,metric_name,metric_value\n"
+                            f"{date.today().isoformat()},gross_margin_pct,NaN\n"
+                        )
+                    },
+                },
+                headers=_auth_headers(alpha_tok),
+            )
+            assert nan_csv_conn.status_code == 201
+            assert (
+                client.post(
+                    f"/api/connectors/{nan_csv_conn.json()['id']}/sync",
+                    headers=_auth_headers(alpha_tok),
+                ).status_code
+                == 422
+            )
     finally:
         olap_repo.close()
         asyncio.run(db_manager.dispose())

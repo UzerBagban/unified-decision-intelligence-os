@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -141,7 +142,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Readiness probe verifying OLTP, OLAP, and model registry availability."""
         try:
             await session.execute(text("SELECT 1"))
-            olap_repo.get_accounts("__healthcheck__")
+            await asyncio.to_thread(olap_repo.get_accounts, "__healthcheck__")
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -47,6 +47,13 @@ async def get_kpi_series(
     z_threshold: Annotated[float | None, Query(gt=0.0)] = None,
 ) -> KPISeriesResponse:
     """Return KPI time-series with Holt-Winters baseline, `|Z|` corridor, and anomalies."""
+    cleaned_metric = metric_name.strip()
+    if not cleaned_metric:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="metric_name must be a non-empty string.",
+        )
+
     effective_end = end_date or date.today()
     effective_start = start_date or (effective_end - timedelta(days=_DEFAULT_SERIES_DAYS))
     if effective_start > effective_end:
@@ -68,7 +75,7 @@ async def get_kpi_series(
     report = await asyncio.to_thread(
         kpi_engine.detect_from_repository,
         tenant_id=current_user.tenant_id,
-        metric_name=metric_name.strip(),
+        metric_name=cleaned_metric,
         start_date=effective_start,
         end_date=effective_end,
         dimension_filters=dimension_filters or None,
@@ -102,6 +109,12 @@ async def get_kpi_drilldown(
     baseline_end: Annotated[date | None, Query()] = None,
 ) -> KPIDrilldownResponse:
     """Return Pareto-ranked dimensional contributors for an anomalous KPI date."""
+    cleaned_metric = metric_name.strip()
+    if not cleaned_metric:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="metric_name must be a non-empty string.",
+        )
     try:
         canonical_dim = validate_dimension(dimension.strip())
     except ValueError as exc:
@@ -122,7 +135,7 @@ async def get_kpi_drilldown(
 
     drilldown = await kpi_engine.drilldown_pareto(
         tenant_id=current_user.tenant_id,
-        metric_name=metric_name.strip(),
+        metric_name=cleaned_metric,
         dimension=canonical_dim,
         target_date=target_date,
         baseline_start=effective_baseline_start,

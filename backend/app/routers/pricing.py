@@ -78,6 +78,11 @@ async def simulate_discount(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Cross-tenant GuardrailRule reference is forbidden.",
             )
+        if not rule.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"GuardrailRule {payload.rule_id.strip()!r} is inactive.",
+            )
     elif payload.channel is not None and payload.channel.strip():
         stmt = (
             select(GuardrailRule)

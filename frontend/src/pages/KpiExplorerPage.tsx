@@ -137,8 +137,16 @@ export function KpiExplorerPage() {
       ? manualMetricChoice.metric
       : (inferredMetric ?? 'gross_margin_pct');
   const [zThreshold, setZThreshold] = useState<number>(2.5);
+  const [zDraft, setZDraft] = useState<string>('2.5');
   const [dimension, setDimension] = useState<AllowedDimension>('region');
-  const [selectedTargetDate, setSelectedTargetDate] = useState<string | null>(null);
+  const [targetDateChoice, setTargetDateChoice] = useState<{
+    anomalyId: string | null;
+    date: string | null;
+  } | null>(null);
+  const selectedTargetDate =
+    targetDateChoice && targetDateChoice.anomalyId === selectedAnomalyId
+      ? targetDateChoice.date
+      : null;
 
   const [seriesData, setSeriesData] = useState<KPISeriesResponse | null>(null);
   const [isSeriesLoading, setIsSeriesLoading] = useState<boolean>(false);
@@ -189,6 +197,8 @@ export function KpiExplorerPage() {
       }
       setIsSeriesLoading(true);
       setSeriesError(null);
+      setSeriesData(null);
+      setDrilldownData(null);
       try {
         const [res, invList] = await Promise.all([
           apiClient.kpis.getSeries({
@@ -262,7 +272,12 @@ export function KpiExplorerPage() {
 
   // Fetch dimensional Pareto drilldown
   useEffect(() => {
-    if (!isAuthenticated || !seriesData || !effectiveTargetDate) {
+    if (
+      !isAuthenticated ||
+      !seriesData ||
+      seriesData.metric_name !== metric ||
+      !effectiveTargetDate
+    ) {
       return;
     }
 
@@ -458,6 +473,19 @@ export function KpiExplorerPage() {
         </div>
       </div>
 
+      {seriesError ? (
+        <div
+          role="alert"
+          className="udios-banner udios-banner--critical"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}
+        >
+          <span>{seriesError}</span>
+          <button type="button" className="udios-btn udios-btn--secondary" onClick={handleRefresh}>
+            Retry
+          </button>
+        </div>
+      ) : null}
+
       {!canCreateInvestigation ? (
         <div className="udios-banner udios-banner--warning" role="note">
           Read-only role ({user?.role ?? 'Viewer'}): switch to Analyst, CSM, or Admin to create KPI
@@ -520,7 +548,7 @@ export function KpiExplorerPage() {
                   anomalyId: selectedAnomalyId,
                   metric: e.target.value as KpiMetric,
                 });
-                setSelectedTargetDate(null);
+                setTargetDateChoice({ anomalyId: selectedAnomalyId, date: null });
               }}
             >
               {METRIC_OPTIONS.map((opt) => (
@@ -544,7 +572,11 @@ export function KpiExplorerPage() {
                 max={4.5}
                 step={0.1}
                 value={zThreshold}
-                onChange={(e) => setZThreshold(Number(e.target.value))}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setZThreshold(val);
+                  setZDraft(String(val));
+                }}
                 style={{ flex: 1 }}
               />
               <input
@@ -554,12 +586,26 @@ export function KpiExplorerPage() {
                 min={1.0}
                 max={4.5}
                 step={0.1}
-                value={zThreshold}
+                value={zDraft}
                 onChange={(e) => {
-                  const next = Number(e.target.value);
+                  const raw = e.target.value;
+                  setZDraft(raw);
+                  if (raw.trim() === '') {
+                    return;
+                  }
+                  const next = Number(raw);
                   if (!Number.isNaN(next) && next >= 1 && next <= 4.5) {
                     setZThreshold(next);
                   }
+                }}
+                onBlur={() => {
+                  const parsed = Number(zDraft);
+                  const clamped =
+                    zDraft.trim() === '' || Number.isNaN(parsed)
+                      ? zThreshold
+                      : Math.min(4.5, Math.max(1.0, parsed));
+                  setZThreshold(clamped);
+                  setZDraft(String(clamped));
                 }}
                 style={{ width: '4.25rem' }}
               />
@@ -593,7 +639,9 @@ export function KpiExplorerPage() {
               type="date"
               className="udios-input"
               value={effectiveTargetDate}
-              onChange={(e) => setSelectedTargetDate(e.target.value || null)}
+              onChange={(e) =>
+                setTargetDateChoice({ anomalyId: selectedAnomalyId, date: e.target.value || null })
+              }
             />
           </div>
         </div>
@@ -699,7 +747,9 @@ export function KpiExplorerPage() {
                     : 'udios-btn udios-btn--secondary'
                 }
                 style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
-                onClick={() => setSelectedTargetDate(anom.metric_date)}
+                onClick={() =>
+                  setTargetDateChoice({ anomalyId: selectedAnomalyId, date: anom.metric_date })
+                }
               >
                 <AlertTriangle size={13} aria-hidden="true" />
                 <span>

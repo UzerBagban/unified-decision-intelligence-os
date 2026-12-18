@@ -647,4 +647,54 @@ describe('UDIOS 6-route SPA integration', () => {
       );
     });
   });
+
+  it('disables Pricing simulator for Viewer and keeps Settings table visible on sync error', async () => {
+    const viewerUser: UserProfileResponse = {
+      ...MOCK_USER,
+      user_id: 'user-viewer-1',
+      email: 'viewer@udios.local',
+      full_name: 'Victor Viewer',
+      role: 'Viewer',
+    };
+    window.localStorage.setItem('udios_auth_user', JSON.stringify(viewerUser));
+    vi.spyOn(apiClient.auth, 'me').mockResolvedValue(viewerUser);
+
+    const pricingRender = render(
+      <MemoryRouter initialEntries={['/pricing']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: 'Pricing & Margin Guardrails' });
+    expect(screen.getByRole('button', { name: 'Run Discount Simulation' })).toBeDisabled();
+    pricingRender.unmount();
+
+    window.localStorage.setItem('udios_auth_user', JSON.stringify(MOCK_USER));
+    vi.spyOn(apiClient.auth, 'me').mockResolvedValue(MOCK_USER);
+    vi.spyOn(apiClient.connectors, 'list').mockResolvedValue([
+      ...MOCK_CONNECTORS,
+      {
+        ...MOCK_CONNECTORS[0],
+        id: 'conn-paused',
+        name: 'Paused Feed',
+        is_enabled: false,
+      },
+    ]);
+    vi.spyOn(apiClient.connectors, 'sync').mockRejectedValue(new Error('Upstream 502'));
+
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Snowflake Billing Export');
+    const syncButtons = screen.getAllByRole('button', { name: 'Sync Now' });
+    expect(syncButtons[0]).toBeEnabled();
+    expect(syncButtons[1]).toBeDisabled();
+
+    fireEvent.click(syncButtons[0]);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Connector sync failed.');
+    expect(screen.getByText('Snowflake Billing Export')).toBeInTheDocument();
+  });
 });

@@ -40,6 +40,8 @@ function formatTimestamp(iso: string): string {
 export function PricingGuardrailsPage() {
   const { user, token, isAuthenticated } = useWorkspace();
   const isAdmin = user?.role === 'Admin';
+  const canSimulateOrOverride =
+    user?.role === 'Analyst' || user?.role === 'CSM' || user?.role === 'Admin';
 
   const [rules, setRules] = useState<GuardrailRuleResponse[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequestResponse[]>([]);
@@ -245,11 +247,11 @@ export function PricingGuardrailsPage() {
     );
   }
 
-  if (isLoading) {
+  if (isLoading && rules.length === 0 && approvals.length === 0) {
     return <LoadingState message="Loading pricing guardrail rules and approval queue..." />;
   }
 
-  if (loadError) {
+  if (loadError && rules.length === 0 && approvals.length === 0) {
     return <ErrorState message={loadError} onRetry={triggerReload} />;
   }
 
@@ -265,20 +267,29 @@ export function PricingGuardrailsPage() {
         </p>
       </header>
 
-      {liveAnnouncement ? (
-        <div
-          role="status"
-          style={{
-            padding: '0.75rem 1rem',
-            borderRadius: 'var(--udios-radius-md)',
-            backgroundColor: 'var(--udios-info-bg)',
-            border: '1px solid var(--udios-info-border)',
-            color: 'var(--udios-info-text)',
-            fontSize: '0.875rem',
-            fontWeight: 500,
-          }}
-        >
-          {liveAnnouncement}
+      <div
+        role="status"
+        className={liveAnnouncement ? undefined : 'udios-sr-only'}
+        style={
+          liveAnnouncement
+            ? {
+                padding: '0.75rem 1rem',
+                borderRadius: 'var(--udios-radius-md)',
+                backgroundColor: 'var(--udios-info-bg)',
+                border: '1px solid var(--udios-info-border)',
+                color: 'var(--udios-info-text)',
+                fontSize: '0.875rem',
+                fontWeight: 500,
+              }
+            : undefined
+        }
+      >
+        {liveAnnouncement}
+      </div>
+
+      {loadError ? (
+        <div className="udios-banner udios-banner--critical" role="alert">
+          {loadError}
         </div>
       ) : null}
 
@@ -504,8 +515,19 @@ export function PricingGuardrailsPage() {
             </p>
           ) : null}
 
+          {!canSimulateOrOverride ? (
+            <div className="udios-banner udios-banner--warning" role="note" style={{ marginTop: '0.75rem' }}>
+              Role <strong>{user?.role ?? 'Viewer'}</strong> is read-only for pricing simulations
+              and override requests. Analyst, CSM, or Admin role required.
+            </div>
+          ) : null}
+
           <div style={{ marginTop: '1rem' }}>
-            <button type="submit" className="udios-btn udios-btn--primary" disabled={isSimulating}>
+            <button
+              type="submit"
+              className="udios-btn udios-btn--primary"
+              disabled={!canSimulateOrOverride || isSimulating}
+            >
               <Play size={15} aria-hidden="true" />
               <span>{isSimulating ? 'Simulating...' : 'Run Discount Simulation'}</span>
             </button>
@@ -657,7 +679,7 @@ export function PricingGuardrailsPage() {
                   type="button"
                   className="udios-btn udios-btn--secondary"
                   onClick={() => void handleCreateOverride()}
-                  disabled={isSubmittingOverride}
+                  disabled={!canSimulateOrOverride || isSubmittingOverride}
                 >
                   <PlusCircle size={15} aria-hidden="true" />
                   <span>{isSubmittingOverride ? 'Submitting...' : 'Submit Override Request'}</span>
