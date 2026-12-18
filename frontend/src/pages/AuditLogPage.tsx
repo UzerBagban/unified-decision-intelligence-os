@@ -73,36 +73,40 @@ export function AuditLogPage() {
 
     let cancelled = false;
 
-    apiClient.audit
-      .list({
-        module: moduleFilter === 'all' ? undefined : moduleFilter,
-        severity: severityFilter === 'all' ? undefined : severityFilter,
-        actor_email: debouncedActorEmail.trim() || undefined,
-        correlation_id: debouncedCorrelation.trim() || undefined,
-        start_date: applyDateRange ? dateRange.startDate : undefined,
-        end_date: applyDateRange ? dateRange.endDate : undefined,
-        limit: 200,
-      })
-      .then((response) => {
-        if (cancelled) {
-          return;
+    const loadAudit = async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      setIsLoading(true);
+      try {
+        const response = await apiClient.audit.list({
+          module: moduleFilter === 'all' ? undefined : moduleFilter,
+          severity: severityFilter === 'all' ? undefined : severityFilter,
+          actor_email: debouncedActorEmail.trim() || undefined,
+          correlation_id: debouncedCorrelation.trim() || undefined,
+          start_date: applyDateRange ? dateRange.startDate : undefined,
+          end_date: applyDateRange ? dateRange.endDate : undefined,
+          limit: 200,
+        });
+        if (!cancelled) {
+          setEntries(response.items);
+          setTotalCount(response.total_count);
+          setError(null);
         }
-        setEntries(response.items);
-        setTotalCount(response.total_count);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) {
-          return;
+      } catch (err: unknown) {
+        if (!cancelled) {
+          const message = err instanceof ApiError ? err.detail : 'Failed to load audit log.';
+          setError(message);
         }
-        const message = err instanceof ApiError ? err.detail : 'Failed to load audit log.';
-        setError(message);
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) {
           setIsLoading(false);
         }
-      });
+      }
+    };
+
+    void loadAudit();
 
     return () => {
       cancelled = true;

@@ -95,18 +95,17 @@ def _to_connector_response(connector: ConnectorConfig) -> ConnectorResponse:
 
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True if an IP address is private, loopback, link-local, or reserved."""
-    if (
+    base_check = (
         ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
         or ip_obj.is_reserved
         or ip_obj.is_unspecified
-    ):
-        return True
+    )
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        return _is_disallowed_ip(ip_obj.ipv4_mapped)
-    return False
+        return base_check or _is_disallowed_ip(ip_obj.ipv4_mapped)
+    return base_check
 
 
 def _is_obfuscated_ip_host(hostname: str) -> bool:
@@ -237,11 +236,13 @@ async def _validate_rest_connector_url(
 
 def _parse_kpi_records_from_rows(
     tenant_id: str,
-    rows: list[dict[str, Any]],
+    rows: list[Any],
 ) -> list[KPIFactRecord]:
     """Parse and validate inline or fetched KPI dictionaries into `KPIFactRecord`s."""
     facts: list[KPIFactRecord] = []
     for raw in rows:
+        if not isinstance(raw, dict):
+            raise ValueError("Each KPI record must be a JSON object or CSV row mapping.")
         metric_date_val = raw.get("metric_date")
         if isinstance(metric_date_val, date):
             parsed_date = metric_date_val
@@ -249,10 +250,11 @@ def _parse_kpi_records_from_rows(
             parsed_date = date.fromisoformat(metric_date_val.strip()[:10])
         else:
             raise ValueError("KPI record must include a valid ISO metric_date.")
-        metric_name = str(raw.get("metric_name", "")).strip()
+        raw_metric_name = raw.get("metric_name")
+        metric_name = raw_metric_name.strip() if isinstance(raw_metric_name, str) else ""
         if not metric_name:
             raise ValueError("KPI record must include metric_name.")
-        if "metric_value" not in raw:
+        if "metric_value" not in raw or raw["metric_value"] is None:
             raise ValueError("KPI record must include metric_value.")
         metric_value = float(raw["metric_value"])
         if not math.isfinite(metric_value):
@@ -262,10 +264,10 @@ def _parse_kpi_records_from_rows(
                 tenant_id=tenant_id,
                 metric_date=parsed_date,
                 metric_name=metric_name,
-                region=str(raw.get("region", "na")).strip() or "na",
-                channel=str(raw.get("channel", "direct")).strip() or "direct",
-                segment=str(raw.get("segment", "enterprise")).strip() or "enterprise",
-                plan_tier=str(raw.get("plan_tier", "enterprise")).strip() or "enterprise",
+                region=str(raw.get("region") or "na").strip() or "na",
+                channel=str(raw.get("channel") or "direct").strip() or "direct",
+                segment=str(raw.get("segment") or "enterprise").strip() or "enterprise",
+                plan_tier=str(raw.get("plan_tier") or "enterprise").strip() or "enterprise",
                 metric_value=metric_value,
             )
         )

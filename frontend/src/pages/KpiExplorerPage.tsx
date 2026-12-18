@@ -197,7 +197,6 @@ export function KpiExplorerPage() {
       }
       setIsSeriesLoading(true);
       setSeriesError(null);
-      setSeriesData(null);
       setDrilldownData(null);
       try {
         const [res, invList] = await Promise.all([
@@ -417,8 +416,9 @@ export function KpiExplorerPage() {
     return <ErrorState title="KPI series unavailable" message={seriesError} onRetry={handleRefresh} />;
   }
 
-  const anomalies = seriesData?.anomalies ?? [];
-  const points = seriesData?.points ?? [];
+  const activeSeries = seriesData && seriesData.metric_name === metric ? seriesData : null;
+  const anomalies = activeSeries?.anomalies ?? [];
+  const points = activeSeries?.points ?? [];
   const contributors = drilldownData?.contributors ?? [];
 
   return (
@@ -678,7 +678,9 @@ export function KpiExplorerPage() {
           )}
         </div>
 
-        {points.length === 0 ? (
+        {isSeriesLoading && !activeSeries ? (
+          <LoadingState message="Loading KPI series..." />
+        ) : points.length === 0 ? (
           <EmptyState
             title="No time-series points"
             description="No observations were found for this metric and date range."

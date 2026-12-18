@@ -697,4 +697,23 @@ describe('UDIOS 6-route SPA integration', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Connector sync failed.');
     expect(screen.getByText('Snowflake Billing Export')).toBeInTheDocument();
   });
+
+  it('keeps KpiExplorerPage inputs mounted and shows alert banner on subsequent getSeries failure', async () => {
+    vi.spyOn(apiClient.kpis, 'getSeries')
+      .mockResolvedValueOnce(MOCK_KPI_SERIES)
+      .mockRejectedValueOnce(new Error('OLAP query timed out'));
+
+    render(
+      <MemoryRouter initialEntries={['/kpis']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: 'KPI Anomaly & Pareto Explorer' });
+    const zInput = screen.getByLabelText('Z threshold numeric value');
+    fireEvent.change(zInput, { target: { value: '3.2' } });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('OLAP query timed out');
+    expect(screen.getByLabelText('Z threshold numeric value')).toHaveValue(3.2);
+  });
 });

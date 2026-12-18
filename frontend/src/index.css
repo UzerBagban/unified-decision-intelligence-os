@@ -285,6 +285,12 @@ body {
   border-color: var(--udios-warning-border);
 }
 
+.udios-banner--critical {
+  background-color: var(--udios-critical-bg);
+  color: var(--udios-critical-text);
+  border-color: var(--udios-critical-border);
+}
+
 .udios-main {
   flex: 1;
   padding: 1.5rem;

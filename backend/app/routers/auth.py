@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -42,13 +43,14 @@ async def login(
     result = await session.execute(stmt)
     candidates = list(result.all())
 
-    matched_users: list[User] = [
-        candidate
-        for candidate, tenant in candidates
-        if candidate.is_active
-        and tenant.is_active
-        and verify_password(payload.password, candidate.password_hash)
-    ]
+    matched_users: list[User] = []
+    for candidate, tenant in candidates:
+        if (
+            candidate.is_active
+            and tenant.is_active
+            and await asyncio.to_thread(verify_password, payload.password, candidate.password_hash)
+        ):
+            matched_users.append(candidate)
 
     if len(matched_users) > 1:
         raise HTTPException(
@@ -82,7 +84,7 @@ async def login(
     )
     return TokenResponse(
         access_token=access_token,
-        token_type="bearer",
+        token_type="bearer",  # nosec B106 - standard OAuth2 token type, not a secret
         expires_in=settings.jwt_access_token_expire_minutes * 60,
         user=profile,
     )
