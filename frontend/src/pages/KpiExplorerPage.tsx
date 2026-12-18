@@ -415,7 +415,7 @@ export function KpiExplorerPage() {
     );
   }
 
-  if (seriesError && !activeSeries) {
+  if (seriesError && !seriesData) {
     return <ErrorState title="KPI series unavailable" message={seriesError} onRetry={handleRefresh} />;
   }
 

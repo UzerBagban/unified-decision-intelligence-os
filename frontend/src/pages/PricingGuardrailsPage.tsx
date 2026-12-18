@@ -114,9 +114,10 @@ export function PricingGuardrailsPage() {
         setRules(rulesData);
         setApprovals(approvalsData);
         setLoadError(null);
-        if (rulesData.length > 0) {
-          setSelectedRuleId((prev) => prev || rulesData[0].id);
-        }
+        const activeOnly = rulesData.filter((r) => r.is_active);
+        setSelectedRuleId((prev) =>
+          prev && activeOnly.some((r) => r.id === prev) ? prev : (activeOnly[0]?.id ?? ''),
+        );
       })
       .catch((err: unknown) => {
         if (cancelled) {
@@ -187,6 +188,10 @@ export function PricingGuardrailsPage() {
       setLiveAnnouncement(
         `Rule ${updated.name} ${updated.is_active ? 'reactivated' : 'deactivated'}.`,
       );
+      if (!updated.is_active) {
+        setSelectedRuleId((prev) => (prev === updated.id ? '' : prev));
+        setSimResult((prev) => (prev?.rule_id === updated.id ? null : prev));
+      }
       triggerReload();
     } catch (err: unknown) {
       setRuleActionError(err instanceof ApiError ? err.detail : 'Failed to update guardrail rule.');
@@ -255,12 +260,16 @@ export function PricingGuardrailsPage() {
       return;
     }
 
+    const simRuleActive =
+      simResult.rule_id && rules.some((r) => r.id === simResult.rule_id && r.is_active)
+        ? simResult.rule_id
+        : null;
     setIsSubmittingOverride(true);
     try {
       const created = await apiClient.pricing.createOverride({
         account_id: overrideAccountId.trim(),
         sku_id: skuId.trim() || null,
-        rule_id: simResult.rule_id ?? (selectedRuleId || null),
+        rule_id: simRuleActive ?? (selectedRuleId || null),
         current_price: simResult.current_net_price,
         proposed_price: simResult.projected_net_price,
         cost_floor: simResult.cost_floor,
@@ -686,11 +695,13 @@ export function PricingGuardrailsPage() {
                 onChange={(e) => setSelectedRuleId(e.target.value)}
               >
                 <option value="">Auto-match by channel</option>
-                {rules.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
+                {rules
+                  .filter((r) => r.is_active)
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
               </select>
             </div>
 

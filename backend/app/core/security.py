@@ -127,17 +127,58 @@ def get_active_settings(request: Request) -> Settings:
 
 
 async def get_current_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
     settings: Annotated[Settings, Depends(get_active_settings)],
 ) -> CurrentUser:
-    """FastAPI dependency extracting and validating the authenticated bearer user."""
+    """FastAPI dependency extracting, decoding, and verifying active RBAC claims."""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication credentials were not provided.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return decode_access_token(credentials.credentials, settings=settings)
+    token_user = decode_access_token(credentials.credentials, settings=settings)
+
+    db_manager = getattr(request.app.state, "db_manager", None)
+    if db_manager is None or not hasattr(db_manager, "session_factory"):
+        return token_user
+
+    from sqlalchemy import select
+
+    from app.models.oltp import Tenant, User
+
+    stmt = (
+        select(User.role, User.is_active, Tenant.is_active)
+        .join(Tenant, User.tenant_id == Tenant.id)
+        .where(
+            User.id == token_user.user_id,
+            User.tenant_id == token_user.tenant_id,
+        )
+    )
+    async with db_manager.session_factory() as session:
+        row = (await session.execute(stmt)).first()
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user or tenant no longer exists.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    db_role, user_active, tenant_active = row
+    if not user_active or not tenant_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User or tenant account is inactive.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return CurrentUser(
+        user_id=token_user.user_id,
+        tenant_id=token_user.tenant_id,
+        email=token_user.email,
+        role=Role(db_role),
+    )
 
 
 def require_roles(*allowed_roles: Role) -> Callable[..., CurrentUser]:

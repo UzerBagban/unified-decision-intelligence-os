@@ -354,7 +354,7 @@ async def run_all_active_tenants(
     """Execute one worker cycle across all active tenants."""
     cfg = settings or get_settings()
     db_manager = DatabaseManager(cfg.database_url)
-    repo = DuckDBOLAPRepository(db_path=cfg.olap_db_path)
+    repo = build_olap_repository(cfg)
     results: list[WorkerRunResult] = []
     try:
         repo.ensure_schema()
@@ -377,7 +377,8 @@ async def run_all_active_tenants(
                 )
         return results
     finally:
-        repo.close()
+        if isinstance(repo, (DuckDBOLAPRepository, ClickHouseOLAPRepository)):
+            repo.close()
         await db_manager.dispose()
 
 

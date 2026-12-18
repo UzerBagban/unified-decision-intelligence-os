@@ -9,6 +9,7 @@ import math
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.database import DatabaseManager
 from app.core.security import Role, hash_password
+from app.dependencies import build_olap_repository
 from app.engines.churn_decision import (
     ChurnModelArtifact,
     ModelType,
@@ -25,12 +27,21 @@ from app.engines.churn_decision import (
     train_and_save_churn_model,
 )
 from app.models.oltp import ConnectorConfig, GuardrailRule, Tenant, User
-from app.repositories.olap import (
+from app.repositories import (
     AccountSnapshot,
+    ClickHouseOLAPRepository,
     DuckDBOLAPRepository,
     KPIFactRecord,
+    OLAPRepository,
     SKUChannelRecord,
 )
+
+
+class _SeedOLAPRepository(OLAPRepository, Protocol):
+    def upsert_account_snapshots(self, snapshots: list[AccountSnapshot]) -> None: ...
+
+    def upsert_sku_channel_records(self, records: list[SKUChannelRecord]) -> None: ...
+
 
 logger = logging.getLogger(__name__)
 
@@ -431,7 +442,7 @@ def train_default_churn_model(
 
 async def seed_and_train(
     session: AsyncSession,
-    olap_repo: DuckDBOLAPRepository,
+    olap_repo: _SeedOLAPRepository,
     *,
     model_registry_dir: str | Path,
     tenant_slug: str = DEFAULT_TENANT_SLUG,
@@ -496,7 +507,7 @@ async def seed_and_train(
 
 async def _run_cli(settings: Settings, tenant_slug: str, model_version: str) -> SeedResult:
     db_manager = DatabaseManager(settings.database_url)
-    olap_repo = DuckDBOLAPRepository(db_path=settings.olap_db_path)
+    olap_repo = build_olap_repository(settings)
     try:
         async with db_manager.session_factory() as session:
             return await seed_and_train(
@@ -507,7 +518,8 @@ async def _run_cli(settings: Settings, tenant_slug: str, model_version: str) -> 
                 model_version=model_version,
             )
     finally:
-        olap_repo.close()
+        if isinstance(olap_repo, (DuckDBOLAPRepository, ClickHouseOLAPRepository)):
+            olap_repo.close()
         await db_manager.dispose()
 
 

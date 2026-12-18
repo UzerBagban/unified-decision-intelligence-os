@@ -125,7 +125,7 @@ export function SettingsPage() {
 
   // RBAC User Management state (Admin)
   const [usersList, setUsersList] = useState<UserProfileResponse[]>([]);
-  const [usersLoading, setUsersLoading] = useState<boolean>(false);
+  const [usersLoading, setUsersLoading] = useState<boolean>(isAuthenticated && isAdmin);
   const [usersError, setUsersError] = useState<string | null>(null);
   const [usersRefreshTick, setUsersRefreshTick] = useState<number>(0);
   const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);

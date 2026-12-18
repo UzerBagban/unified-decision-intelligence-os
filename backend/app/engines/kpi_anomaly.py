@@ -303,11 +303,13 @@ def _build_anomaly_points(
         mad = float(np.median(abs_dev))
         if mad > _EPSILON:
             residual_std = 1.4826 * mad
-        elif float(np.max(abs_dev)) > _EPSILON:
-            # Guard against zero-MAD masking when most points sit near the baseline.
-            residual_std = float(np.std(residuals, ddof=1)) * 0.25
         else:
-            residual_std = 0.0
+            noise_floor = max(_EPSILON, 1e-4 * max(1.0, float(np.median(np.abs(values)))))
+            if float(np.max(abs_dev)) > noise_floor:
+                # Guard against zero-MAD masking when most points sit near the baseline.
+                residual_std = float(np.std(residuals, ddof=1)) * 0.25
+            else:
+                residual_std = 0.0
     else:
         residual_std = float(np.std(residuals, ddof=1))
 

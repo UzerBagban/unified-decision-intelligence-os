@@ -221,7 +221,7 @@ SELECT
     arr,
     churn_probability,
     saveability,
-    round(arr * churn_probability * saveability, 2) AS expected_save_value,
+    (arr * churn_probability * saveability) AS expected_save_value,
     usage_score,
     tenure_months,
     seats,
@@ -235,7 +235,7 @@ FROM (
     WHERE tenant_id = {tenant_id:String}
 )
 WHERE rn = 1
-ORDER BY expected_save_value DESC, churn_probability DESC, account_id ASC
+ORDER BY expected_save_value DESC, account_id ASC
 FORMAT JSONEachRow
 """
 
@@ -252,7 +252,7 @@ SELECT
     arr,
     churn_probability,
     saveability,
-    round(arr * churn_probability * saveability, 2) AS expected_save_value,
+    (arr * churn_probability * saveability) AS expected_save_value,
     usage_score,
     tenure_months,
     seats,
@@ -294,43 +294,59 @@ ORDER BY is_floor_breach DESC, margin_pct ASC, sku_id ASC, channel ASC
 FORMAT JSONEachRow
 """
 
-_SQL_OVERVIEW_NRR_LATEST = """
+_SQL_OVERVIEW_KPIS = """
 SELECT
-    metric_value
+    coalesce(
+        avgOrNull(if(metric_name = 'net_revenue_retention', metric_value, NULL)),
+        0.0
+    ) AS net_revenue_retention,
+    coalesce(
+        avgOrNull(if(metric_name = 'gross_margin_pct', metric_value, NULL)),
+        0.0
+    ) AS gross_margin_pct,
+    COUNT(*) AS kpi_observation_count
+FROM kpi_fact_daily FINAL
+WHERE tenant_id = {tenant_id:String}
+  AND metric_date >= {start_date:Date}
+  AND metric_date <= {end_date:Date}
+FORMAT JSONEachRow
+"""
+
+_SQL_OVERVIEW_ACCOUNTS = """
+SELECT
+    coalesce(sum(arr), 0.0) AS total_arr,
+    coalesce(sum(arr * churn_probability * saveability), 0.0) AS expected_save_value_at_risk,
+    COUNT(*) AS total_accounts,
+    coalesce(sum(if(churn_probability >= {threshold:Float64}, 1, 0)), 0) AS at_risk_accounts
 FROM (
     SELECT
-        metric_date,
-        AVG(metric_value) AS metric_value
-    FROM kpi_fact_daily FINAL
+        account_id,
+        arr,
+        churn_probability,
+        saveability,
+        row_number() OVER (PARTITION BY account_id ORDER BY snapshot_date DESC) AS rn
+    FROM account_feature_snapshots FINAL
     WHERE tenant_id = {tenant_id:String}
-      AND metric_name = 'net_revenue_retention'
-      AND metric_date >= {start_date:Date}
-      AND metric_date <= {end_date:Date}
-    GROUP BY metric_date
-    ORDER BY metric_date DESC
-    LIMIT 1
+      AND snapshot_date <= {end_date:Date}
 )
+WHERE rn = 1
 FORMAT JSONEachRow
 """
 
-_SQL_OVERVIEW_MARGIN_AVG = """
+_SQL_OVERVIEW_PRICING = """
 SELECT
-    avgOrNull(metric_value) AS avg_margin
-FROM kpi_fact_daily FINAL
-WHERE tenant_id = {tenant_id:String}
-  AND metric_name = 'gross_margin_pct'
-  AND metric_date >= {start_date:Date}
-  AND metric_date <= {end_date:Date}
-FORMAT JSONEachRow
-"""
-
-_SQL_OVERVIEW_OBS_COUNT = """
-SELECT
-    COUNT(*) AS obs_count
-FROM kpi_fact_daily FINAL
-WHERE tenant_id = {tenant_id:String}
-  AND metric_date >= {start_date:Date}
-  AND metric_date <= {end_date:Date}
+    coalesce(sum(if(is_floor_breach, 1, 0)), 0) AS floor_breach_count
+FROM (
+    SELECT
+        sku_id,
+        channel,
+        is_floor_breach,
+        row_number() OVER (PARTITION BY sku_id, channel ORDER BY effective_date DESC) AS rn
+    FROM sku_channel_pricing FINAL
+    WHERE tenant_id = {tenant_id:String}
+      AND effective_date <= {end_date:Date}
+)
+WHERE rn = 1
 FORMAT JSONEachRow
 """
 
@@ -575,11 +591,11 @@ class ClickHouseOLAPRepository:
             total_abs_delta += abs(delta)
             deltas.append((dim_val, current_val, baseline_val, delta))
 
-        deltas.sort(key=lambda item: abs(item[3]), reverse=True)
+        deltas.sort(key=lambda item: (-abs(item[3]), item[0]))
         contributors: list[ParetoContributor] = []
         cumulative_pct = 0.0
         for dim_val, current_val, baseline_val, delta in deltas:
-            delta_pct = (delta / baseline_val * 100.0) if baseline_val != 0.0 else 0.0
+            delta_pct = (delta / abs(baseline_val) * 100.0) if baseline_val != 0.0 else 0.0
             contribution_pct = (
                 (abs(delta) / total_abs_delta * 100.0) if total_abs_delta > 0.0 else 0.0
             )
@@ -588,12 +604,12 @@ class ClickHouseOLAPRepository:
                 ParetoContributor(
                     dimension=dim_col,
                     dimension_value=dim_val,
-                    current_value=round(current_val, 4),
-                    baseline_value=round(baseline_val, 4),
-                    delta=round(delta, 4),
-                    delta_pct=round(delta_pct, 2),
-                    contribution_pct=round(contribution_pct, 2),
-                    cumulative_pct=round(cumulative_pct, 2),
+                    current_value=current_val,
+                    baseline_value=baseline_val,
+                    delta=delta,
+                    delta_pct=delta_pct,
+                    contribution_pct=contribution_pct,
+                    cumulative_pct=cumulative_pct,
                 )
             )
         return contributors
@@ -611,6 +627,8 @@ class ClickHouseOLAPRepository:
     def get_account_by_id(self, tenant_id: str, account_id: str) -> AccountSnapshot | None:
         """Return the latest snapshot for a single tenant-scoped ``account_id``."""
         validated_tenant = _validate_tenant_id(tenant_id)
+        if not account_id or not account_id.strip():
+            return None
         rows = self._execute(
             _SQL_GET_ACCOUNT_BY_ID,
             params={"tenant_id": validated_tenant, "account_id": account_id},
@@ -663,54 +681,67 @@ class ClickHouseOLAPRepository:
     ) -> OverviewMetrics:
         """Compute cross-domain executive overview KPIs scoped to a tenant and window."""
         validated_tenant = _validate_tenant_id(tenant_id)
-        accounts = self.get_accounts(validated_tenant)
-        sku_records = self.get_sku_channel_records(validated_tenant)
-
-        date_params = {
-            "tenant_id": validated_tenant,
-            "start_date": start_date.isoformat(),
-            "end_date": end_date.isoformat(),
-        }
-        nrr_rows = self._execute(
-            _SQL_OVERVIEW_NRR_LATEST,
-            params=date_params,
+        kpi_rows = self._execute(
+            _SQL_OVERVIEW_KPIS,
+            params={
+                "tenant_id": validated_tenant,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+            },
             database=self._database,
         )
-        margin_rows = self._execute(
-            _SQL_OVERVIEW_MARGIN_AVG,
-            params=date_params,
+        acct_rows = self._execute(
+            _SQL_OVERVIEW_ACCOUNTS,
+            params={
+                "tenant_id": validated_tenant,
+                "end_date": end_date.isoformat(),
+                "threshold": _AT_RISK_CHURN_THRESHOLD,
+            },
             database=self._database,
         )
-        obs_rows = self._execute(
-            _SQL_OVERVIEW_OBS_COUNT,
-            params=date_params,
+        pricing_rows = self._execute(
+            _SQL_OVERVIEW_PRICING,
+            params={
+                "tenant_id": validated_tenant,
+                "end_date": end_date.isoformat(),
+            },
             database=self._database,
         )
 
-        nrr = float(nrr_rows[0]["metric_value"]) if nrr_rows else 0.0
-        raw_margin = margin_rows[0].get("avg_margin") if margin_rows else None
-        if raw_margin is not None and not math.isnan(float(raw_margin)):
-            gross_margin_pct = float(raw_margin)
-        elif sku_records:
-            gross_margin_pct = sum(item.margin_pct for item in sku_records) / len(sku_records)
-        else:
-            gross_margin_pct = 0.0
+        kpi_row = kpi_rows[0] if kpi_rows else {}
+        acct_row = acct_rows[0] if acct_rows else {}
+        pricing_row = pricing_rows[0] if pricing_rows else {}
 
-        obs_count = int(obs_rows[0]["obs_count"]) if obs_rows else 0
-        at_risk = [a for a in accounts if a.churn_probability >= _AT_RISK_CHURN_THRESHOLD]
+        nrr = self._finite_or_zero(kpi_row.get("net_revenue_retention"))
+        gross_margin_pct = self._finite_or_zero(kpi_row.get("gross_margin_pct"))
+        obs_count = int(kpi_row.get("kpi_observation_count") or 0)
+
+        total_arr = self._finite_or_zero(acct_row.get("total_arr"))
+        esv_at_risk = self._finite_or_zero(acct_row.get("expected_save_value_at_risk"))
+        total_accounts = int(acct_row.get("total_accounts") or 0)
+        at_risk_accounts = int(acct_row.get("at_risk_accounts") or 0)
+        floor_breach_count = int(pricing_row.get("floor_breach_count") or 0)
+
         return OverviewMetrics(
             tenant_id=validated_tenant,
             start_date=start_date,
             end_date=end_date,
-            net_revenue_retention=round(nrr, 2),
-            gross_margin_pct=round(gross_margin_pct, 2),
-            total_arr=round(sum(a.arr for a in accounts), 2),
-            expected_save_value_at_risk=round(sum(a.expected_save_value for a in at_risk), 2),
-            total_accounts=len(accounts),
-            at_risk_accounts=len(at_risk),
-            floor_breach_count=sum(1 for item in sku_records if item.is_floor_breach),
+            net_revenue_retention=nrr,
+            gross_margin_pct=gross_margin_pct,
+            total_arr=total_arr,
+            expected_save_value_at_risk=esv_at_risk,
+            total_accounts=total_accounts,
+            at_risk_accounts=at_risk_accounts,
+            floor_breach_count=floor_breach_count,
             kpi_observation_count=obs_count,
         )
+
+    @staticmethod
+    def _finite_or_zero(value: Any) -> float:
+        if value is None:
+            return 0.0
+        parsed = float(value)
+        return 0.0 if math.isnan(parsed) else parsed
 
     def close(self) -> None:
         """Close the underlying ClickHouse HTTP client."""

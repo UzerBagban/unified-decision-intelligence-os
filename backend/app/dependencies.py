@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import CacheBackend, create_cache
 from app.core.config import Settings, get_settings
-from app.core.database import DatabaseManager, get_database_manager
+from app.core.database import DatabaseManager
 from app.core.security import get_active_settings
 from app.engines.churn_decision import (
     ChurnDecisionEngine,
@@ -41,10 +41,11 @@ def build_olap_repository(
 
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
-    """Yield an async OLTP session from `app.state.db_manager` or the default manager."""
+    """Yield an async OLTP session from `app.state.db_manager` or active settings."""
     db_manager = getattr(request.app.state, "db_manager", None)
     if not isinstance(db_manager, DatabaseManager):
-        db_manager = get_database_manager()
+        settings = get_active_settings(request) if hasattr(request, "app") else get_settings()
+        db_manager = DatabaseManager(settings.database_url)
         request.app.state.db_manager = db_manager
     async for session in db_manager.get_session():
         yield session
@@ -82,7 +83,7 @@ def get_kpi_engine(
     engine = getattr(request.app.state, "kpi_engine", None)
     if isinstance(engine, KPIAnomalyEngine):
         return engine
-    settings = get_settings()
+    settings = get_active_settings(request) if hasattr(request, "app") else get_settings()
     return KPIAnomalyEngine(
         olap_repo=olap_repo,
         cache=cache,
@@ -95,15 +96,19 @@ def get_churn_engine(request: Request) -> ChurnDecisionEngine | None:
     engine = getattr(request.app.state, "churn_engine", None)
     if isinstance(engine, ChurnDecisionEngine):
         return engine
-    settings = get_settings()
+    if getattr(request.app.state, "churn_engine_initialized", False):
+        return None
+    settings = get_active_settings(request) if hasattr(request, "app") else get_settings()
     try:
         loaded = ChurnDecisionEngine.from_registry(
             settings.model_registry_dir,
             cache=ChurnInMemoryCache(),
         )
     except ModelArtifactNotFoundError:
+        request.app.state.churn_engine_initialized = True
         return None
     request.app.state.churn_engine = loaded
+    request.app.state.churn_engine_initialized = True
     return loaded
 
 

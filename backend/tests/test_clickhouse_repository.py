@@ -170,11 +170,50 @@ def test_clickhouse_queries_pareto_accounts_skus_and_overview() -> None:
                     ]
                 ),
             )
+        if "AS kpi_observation_count" in sql:
+            return httpx.Response(
+                200,
+                text=_ndjson(
+                    [
+                        {
+                            "net_revenue_retention": 104.5,
+                            "gross_margin_pct": 0.0,
+                            "kpi_observation_count": "12",
+                        }
+                    ]
+                ),
+            )
+        if "AS expected_save_value_at_risk" in sql:
+            return httpx.Response(
+                200,
+                text=_ndjson(
+                    [
+                        {
+                            "total_arr": 62000.0,
+                            "expected_save_value_at_risk": 15960.0,
+                            "total_accounts": "2",
+                            "at_risk_accounts": "1",
+                        }
+                    ]
+                ),
+            )
+        if "AS floor_breach_count" in sql:
+            return httpx.Response(200, text=_ndjson([{"floor_breach_count": "1"}]))
         if "FULL OUTER JOIN baseline_slice" in sql:
             return httpx.Response(
                 200,
                 text=_ndjson(
                     [
+                        {
+                            "dimension_value": "ZETA",
+                            "current_value": 5.0,
+                            "baseline_value": -10.0,
+                        },
+                        {
+                            "dimension_value": "ALPHA",
+                            "current_value": 35.0,
+                            "baseline_value": 20.0,
+                        },
                         {
                             "dimension_value": "NA",
                             "current_value": 800.0,
@@ -286,12 +325,6 @@ def test_clickhouse_queries_pareto_accounts_skus_and_overview() -> None:
                     ]
                 ),
             )
-        if "metric_name = 'net_revenue_retention'" in sql:
-            return httpx.Response(200, text=_ndjson([{"metric_value": 104.5}]))
-        if "avgOrNull(metric_value) AS avg_margin" in sql:
-            return httpx.Response(200, text=_ndjson([{"avg_margin": None}]))
-        if "COUNT(*) AS obs_count" in sql:
-            return httpx.Response(200, text=_ndjson([{"obs_count": "12"}]))
         raise AssertionError(f"Unexpected SQL: {sql}")
 
     repo = ClickHouseOLAPRepository(transport=httpx.MockTransport(handler))
@@ -319,22 +352,30 @@ def test_clickhouse_queries_pareto_accounts_skus_and_overview() -> None:
         date(2026, 11, 1),
         date(2026, 11, 4),
     )
-    assert [c.dimension_value for c in pareto] == ["NA", "EMEA"]
+    # Sorted by (-abs(delta), dimension_value); negative baseline yields positive delta_pct.
+    assert [c.dimension_value for c in pareto] == ["NA", "EMEA", "ALPHA", "ZETA"]
     assert pareto[0].delta == -200.0
-    assert pareto[0].contribution_pct == 80.0
-    assert pareto[1].cumulative_pct == 100.0
+    assert pareto[3].delta == 15.0
+    assert pareto[3].delta_pct == 150.0
+    assert pareto[-1].cumulative_pct == 100.0
 
+    # Blank account_id returns None early without an HTTP round-trip.
+    pre_call_count = len(calls)
+    assert repo.get_account_by_id("tenant-a", "   ") is None
+    assert len(calls) == pre_call_count
     assert repo.get_account_by_id("tenant-a", "acc-1") is not None
     assert repo.get_account_by_id("tenant-a", "missing") is None
 
     overview = repo.get_overview_metrics("tenant-a", date(2026, 11, 1), date(2026, 11, 5))
     assert overview.net_revenue_retention == 104.5
-    # avg_margin returned NULL -> fell back to SKU average margin (23.0).
-    assert overview.gross_margin_pct == 23.0
+    # Window has no gross_margin_pct rows -> 0.0 (no cross-table SKU fallback).
+    assert overview.gross_margin_pct == 0.0
     assert overview.total_arr == 62000.0
+    assert overview.expected_save_value_at_risk == 15960.0
     assert overview.at_risk_accounts == 1
     assert overview.floor_breach_count == 1
     assert overview.kpi_observation_count == 12
+    assert calls[-1]["param_end_date"] == "2026-11-05"
     repo.close()
 
 

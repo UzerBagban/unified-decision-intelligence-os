@@ -19,7 +19,7 @@ from app.core.security import (
     require_roles,
 )
 from app.dependencies import get_db_session
-from app.models.oltp import AuditLog, User
+from app.models.oltp import AuditLog, Tenant, User
 from app.schemas.api import (
     UserCreateRequest,
     UserListResponse,
@@ -151,6 +151,10 @@ async def update_user(
         and target_user.is_active
         and (demoting_admin or deactivating_admin)
     ):
+        # Serialize concurrent admin role/status changes per tenant in OLTP.
+        await session.execute(
+            select(Tenant.id).where(Tenant.id == target_user.tenant_id).with_for_update()
+        )
         active_admins_stmt = select(func.count(User.id)).where(
             User.tenant_id == target_user.tenant_id,
             User.role == Role.Admin.value,

@@ -818,4 +818,79 @@ describe('UDIOS 6-route SPA integration', () => {
       expect(updateUserSpy).toHaveBeenCalledWith(MOCK_USER.user_id, { role: 'CSM' }),
     );
   });
+
+  it('excludes inactive rules from Pricing simulator dropdown and prevents 422 selection', async () => {
+    vi.spyOn(apiClient.pricing, 'listRules').mockResolvedValue([
+      { ...MOCK_RULES[0], id: 'rule-inactive-1', name: 'Retired Floor Rule', is_active: false },
+      MOCK_RULES[0],
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/pricing']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const simSelect = (await screen.findByLabelText('Guardrail Rule')) as HTMLSelectElement;
+    expect(simSelect.value).toBe(MOCK_RULES[0].id);
+    expect(
+      within(simSelect).queryByRole('option', { name: 'Retired Floor Rule' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps metric selector visible when switching KPI metric fails on /kpis', async () => {
+    vi.spyOn(apiClient.kpis, 'getSeries')
+      .mockResolvedValueOnce(MOCK_KPI_SERIES)
+      .mockRejectedValueOnce(new Error('Revenue metric unavailable'));
+
+    render(
+      <MemoryRouter initialEntries={['/kpis']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: 'KPI Anomaly & Pareto Explorer' });
+    fireEvent.change(screen.getByLabelText('Metric'), { target: { value: 'revenue' } });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Revenue metric unavailable');
+    expect(screen.getByLabelText('Metric')).toBeInTheDocument();
+  });
+
+  it('displays SettingsPage user update 422 error banner and toggle deactivation', async () => {
+    const secondUser: UserProfileResponse = {
+      user_id: 'user-analyst-9',
+      tenant_id: 'tenant-demo',
+      email: 'analyst9@udios.local',
+      full_name: 'Sam Analyst',
+      role: 'Analyst',
+      is_active: true,
+    };
+    vi.spyOn(apiClient.users, 'list').mockResolvedValue({
+      tenant_id: 'tenant-demo',
+      items: [MOCK_USER, secondUser],
+    });
+    const updateSpy = vi
+      .spyOn(apiClient.users, 'update')
+      .mockRejectedValueOnce(new Error('Cannot demote or deactivate the sole active Admin'))
+      .mockResolvedValueOnce({ ...secondUser, is_active: false });
+
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const deactivateAdmin = await screen.findByRole('button', {
+      name: `Deactivate user ${MOCK_USER.email}`,
+    });
+    fireEvent.click(deactivateAdmin);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to update user status.');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: `Deactivate user ${secondUser.email}` }),
+    );
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(secondUser.user_id, { is_active: false }),
+    );
+  });
 });

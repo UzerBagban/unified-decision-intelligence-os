@@ -311,7 +311,7 @@ class InterventionResponse(BaseModel):
 class GuardrailRuleCreateRequest(BaseModel):
     """Admin request payload to create a pricing guardrail rule."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     name: NonBlankTitle
     description: str | None = Field(default=None, max_length=1000)
@@ -329,7 +329,7 @@ class GuardrailRuleCreateRequest(BaseModel):
 class GuardrailRuleUpdateRequest(BaseModel):
     """Admin request payload to update or toggle an existing pricing guardrail rule."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     name: NonBlankTitle | None = None
     description: str | None = Field(default=None, max_length=1000)

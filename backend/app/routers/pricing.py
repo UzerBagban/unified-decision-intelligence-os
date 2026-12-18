@@ -414,12 +414,14 @@ async def create_pricing_override(
     authoritative_floor = payload.cost_floor
     if rule is not None:
         authoritative_floor = max(authoritative_floor, float(rule.cost_floor))
+    resolved_sku_channel: str | None = None
     if payload.sku_id is not None and payload.sku_id.strip():
         target_sku = payload.sku_id.strip()
+        channel_filter = None if (rule is None or rule.channel == "all") else rule.channel
         sku_records = await asyncio.to_thread(
             olap_repo.get_sku_channel_records,
             current_user.tenant_id,
-            rule.channel if rule is not None else None,
+            channel_filter,
         )
         matched_skus = [rec for rec in sku_records if rec.sku_id == target_sku]
         if matched_skus:
@@ -427,6 +429,7 @@ async def create_pricing_override(
                 authoritative_floor,
                 max(rec.cost_floor for rec in matched_skus),
             )
+            resolved_sku_channel = matched_skus[0].channel
 
     if payload.proposed_price > 0.0:
         authoritative_margin = round(
@@ -467,12 +470,16 @@ async def create_pricing_override(
     ) or (rule is not None and result.proposed_price < float(rule.cost_floor))
 
     if floor_breached or margin_breached:
-        channel = rule.channel if rule is not None else "direct"
-        if rule is None:
+        channel = (
+            rule.channel
+            if (rule is not None and rule.channel != "all")
+            else (resolved_sku_channel or "direct")
+        )
+        if rule is None or rule.channel == "all":
             acct = await asyncio.to_thread(
                 olap_repo.get_account_by_id, current_user.tenant_id, result.account_id
             )
-            if acct is not None and acct.channel:
+            if acct is not None and acct.channel and resolved_sku_channel is None:
                 channel = acct.channel
 
         breach_event = GuardrailBreachedEvent(

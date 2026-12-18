@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,60 +54,89 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = settings
 
     created_db = False
-    db_manager = getattr(app.state, "db_manager", None)
-    if not isinstance(db_manager, DatabaseManager):
-        db_manager = DatabaseManager(settings.database_url)
-        app.state.db_manager = db_manager
-        created_db = True
-
     created_olap = False
-    olap_repo = getattr(app.state, "olap_repo", None)
-    if not isinstance(olap_repo, OLAPRepository):
-        olap_repo = build_olap_repository(settings)
-        olap_repo.ensure_schema()
-        app.state.olap_repo = olap_repo
-        created_olap = True
-
     created_cache = False
-    cache = getattr(app.state, "cache", None)
-    if not isinstance(cache, CacheBackend):
-        cache = create_cache(settings)
-        app.state.cache = cache
-        created_cache = True
+    db_manager: DatabaseManager | None = None
+    olap_repo: OLAPRepository | None = None
+    cache: CacheBackend | None = None
 
-    if not isinstance(getattr(app.state, "kpi_engine", None), KPIAnomalyEngine):
-        app.state.kpi_engine = KPIAnomalyEngine(
-            olap_repo=olap_repo,
-            cache=cache,
-            z_threshold=settings.kpi_anomaly_z_threshold,
-        )
-
-    if getattr(app.state, "churn_engine", None) is None:
-        try:
-            app.state.churn_engine = ChurnDecisionEngine.from_registry(
-                settings.model_registry_dir,
-                cache=ChurnInMemoryCache(),
-            )
-        except ModelArtifactNotFoundError:
-            logger.info(
-                "No churn model artifact found in %s; "
-                "/api/churn/accounts/{id} will omit ML outputs.",
-                settings.model_registry_dir,
-            )
-            app.state.churn_engine = None
-
-    if not isinstance(getattr(app.state, "pricing_engine", None), PricingGuardrailEngine):
-        app.state.pricing_engine = PricingGuardrailEngine()
-
-    try:
-        yield
-    finally:
+    async def _cleanup() -> None:
         if created_cache and isinstance(cache, RedisCache):
             await cache.close()
         if created_olap and isinstance(olap_repo, (DuckDBOLAPRepository, ClickHouseOLAPRepository)):
             olap_repo.close()
-        if created_db:
+        if created_db and db_manager is not None:
             await db_manager.dispose()
+
+    try:
+        existing_db = getattr(app.state, "db_manager", None)
+        if isinstance(existing_db, DatabaseManager):
+            db_manager = existing_db
+        else:
+            db_manager = DatabaseManager(settings.database_url)
+            app.state.db_manager = db_manager
+            created_db = True
+
+        existing_olap = getattr(app.state, "olap_repo", None)
+        if isinstance(existing_olap, OLAPRepository):
+            olap_repo = existing_olap
+        else:
+            olap_repo = build_olap_repository(settings)
+            olap_repo.ensure_schema()
+            app.state.olap_repo = olap_repo
+            created_olap = True
+
+        existing_cache = getattr(app.state, "cache", None)
+        if isinstance(existing_cache, CacheBackend):
+            cache = existing_cache
+        else:
+            cache = create_cache(settings)
+            app.state.cache = cache
+            created_cache = True
+
+        if not isinstance(getattr(app.state, "kpi_engine", None), KPIAnomalyEngine):
+            app.state.kpi_engine = KPIAnomalyEngine(
+                olap_repo=olap_repo,
+                cache=cache,
+                z_threshold=settings.kpi_anomaly_z_threshold,
+            )
+
+        if getattr(app.state, "churn_engine", None) is None:
+            try:
+                app.state.churn_engine = ChurnDecisionEngine.from_registry(
+                    settings.model_registry_dir,
+                    cache=ChurnInMemoryCache(),
+                )
+            except ModelArtifactNotFoundError:
+                logger.info(
+                    "No churn model artifact found in %s; "
+                    "/api/churn/accounts/{id} will omit ML outputs.",
+                    settings.model_registry_dir,
+                )
+                app.state.churn_engine = None
+        app.state.churn_engine_initialized = True
+
+        if not isinstance(getattr(app.state, "pricing_engine", None), PricingGuardrailEngine):
+            app.state.pricing_engine = PricingGuardrailEngine()
+    except Exception:
+        await _cleanup()
+        raise
+
+    try:
+        yield
+    finally:
+        await _cleanup()
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Replace non-finite floats so RequestValidationError responses serialize safely."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _sanitize_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in value]
+    return value
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -116,6 +149,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+
+    @application.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        sanitized = _sanitize_json_value(jsonable_encoder(exc.errors()))
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"detail": sanitized},
+        )
 
     application.add_middleware(
         CORSMiddleware,

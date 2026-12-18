@@ -1195,6 +1195,131 @@ def test_pricing_rule_crud_user_management_whitespace_and_settings_propagation(
             ).json()["items"]
             rbac_actions = {item["action"] for item in rbac_audit}
             assert {"user.created", "user.updated"}.issubset(rbac_actions)
+
+            # 5. Live token revocation & demotion enforcement inside get_current_user:
+            # Deactivated user's previously issued token must immediately return 401.
+            assert (
+                client.get("/api/pricing/rules", headers=_auth_headers(new_user_tok)).status_code
+                == 401
+            )
+
+            # Provision a second active Admin, confirm access, then demote to Viewer -> 403.
+            sec_admin = client.post(
+                "/api/users",
+                json={
+                    "email": "admin2@one.test",
+                    "full_name": "Second Admin",
+                    "password": USER_PASSWORD,
+                    "role": "Admin",
+                },
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert sec_admin.status_code == 201
+            sec_admin_id = sec_admin.json()["user_id"]
+            sec_admin_tok = _login(client, "admin2@one.test", tenant_id="t-one")
+            assert client.get("/api/users", headers=_auth_headers(sec_admin_tok)).status_code == 200
+            assert (
+                client.patch(
+                    f"/api/users/{sec_admin_id}",
+                    json={"role": "Viewer"},
+                    headers=_auth_headers(one_admin_tok),
+                ).status_code
+                == 200
+            )
+            assert client.get("/api/users", headers=_auth_headers(sec_admin_tok)).status_code == 403
+
+            # 6. Non-finite cost_floor (Infinity) is rejected cleanly with 422.
+            inf_resp = client.post(
+                "/api/pricing/rules",
+                content=(
+                    '{"name":"InfRule","min_gross_margin_pct":10.0,'
+                    '"max_discount_pct":10.0,"cost_floor":1e309}'
+                ),
+                headers={**_auth_headers(one_admin_tok), "Content-Type": "application/json"},
+            )
+            assert inf_resp.status_code == 422
+
+            # 7. Tenant-wide rule (channel='all') enforces SKU cost floor & emits concrete channel.
+            olap_repo.upsert_sku_channel_records(
+                [
+                    SKUChannelRecord(
+                        tenant_id="t-one",
+                        sku_id="sku-partner-01",
+                        sku_name="Partner SKU",
+                        channel="partner",
+                        list_price=100.0,
+                        unit_cost=40.0,
+                        channel_fee_pct=10.0,
+                        discount_pct=15.0,
+                        net_price=85.0,
+                        cost_floor=75.0,
+                        margin_pct=47.0,
+                        is_floor_breach=False,
+                        effective_date=date.today(),
+                    )
+                ]
+            )
+            all_rule_res = client.post(
+                "/api/pricing/rules",
+                json={
+                    "name": "Global Fallback Guard",
+                    "channel": "all",
+                    "min_gross_margin_pct": 30.0,
+                    "max_discount_pct": 25.0,
+                    "cost_floor": 20.0,
+                },
+                headers=_auth_headers(one_admin_tok),
+            )
+            assert all_rule_res.status_code == 201
+            all_rule_id = all_rule_res.json()["id"]
+
+            override_res = client.post(
+                "/api/pricing/overrides",
+                json={
+                    "account_id": "acc-global-1",
+                    "sku_id": "sku-partner-01",
+                    "rule_id": all_rule_id,
+                    "current_price": 100.0,
+                    "proposed_price": 60.0,
+                    "cost_floor": 20.0,
+                    "projected_margin_pct": 30.0,
+                    "rationale": "Global channel='all' SKU floor enforcement check",
+                },
+                headers=_auth_headers(one_analyst_tok),
+            )
+            assert override_res.status_code == 201
+            # Must use partner SKU floor (75.0), not client's 20.0.
+            assert override_res.json()["cost_floor"] == 75.0
     finally:
         olap_repo.close()
         asyncio.run(db_manager.dispose())
+
+    # 8. get_kpi_engine / get_churn_engine respect app.state.settings without lifespan warmup.
+    standalone_app = create_app(
+        Settings(
+            app_env="testing",
+            database_url="sqlite:///:memory:",
+            olap_db_path=":memory:",
+            model_registry_dir=str(tmp_path / "empty-models-standalone"),
+            kpi_anomaly_z_threshold=4.25,
+        )
+    )
+    standalone_app.state.olap_repo = DuckDBOLAPRepository(db_path=":memory:")
+    standalone_app.state.olap_repo.ensure_schema()
+    try:
+        from starlette.requests import Request as StarletteRequest
+
+        from app.dependencies import get_cache, get_churn_engine, get_kpi_engine
+
+        fake_req = StarletteRequest({"type": "http", "app": standalone_app, "headers": []})
+        assert (
+            get_kpi_engine(
+                fake_req,
+                standalone_app.state.olap_repo,
+                get_cache(fake_req),
+            )._z_threshold
+            == 4.25
+        )
+        assert get_churn_engine(fake_req) is None
+    finally:
+        standalone_app.state.olap_repo.close()

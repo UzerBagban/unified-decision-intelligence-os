@@ -483,3 +483,69 @@ async def test_worker_idempotency_keys_stay_within_varchar_128(
         and len(log.idempotency_key) <= 128
         for log in logs
     )
+
+
+async def test_workers_and_seed_cli_support_clickhouse_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify run_all_active_tenants and seed_and_train._run_cli use ClickHouse when configured."""
+    import httpx
+
+    from app.core.config import Settings
+    from app.models.oltp import Base
+    from app.repositories import ClickHouseOLAPRepository
+    from workers import main as worker_main
+    from workers import seed_and_train as seed_mod
+
+    db_path = tmp_path / "worker_ch.db"
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    ch_calls: list[str] = []
+
+    def _ch_transport(request: httpx.Request) -> httpx.Response:
+        sql = dict(request.url.params).get("query", "")
+        ch_calls.append(sql)
+        if "AS sample_count" in sql or "FROM account_feature_snapshots" in sql:
+            return httpx.Response(200, text="")
+        return httpx.Response(200, text="")
+
+    built_repos: list[ClickHouseOLAPRepository] = []
+
+    def _mock_build_olap(settings: Settings) -> ClickHouseOLAPRepository:
+        repo = ClickHouseOLAPRepository(
+            url=settings.clickhouse_url,
+            database=settings.clickhouse_database,
+            transport=httpx.MockTransport(_ch_transport),
+        )
+        built_repos.append(repo)
+        return repo
+
+    monkeypatch.setattr(worker_main, "build_olap_repository", _mock_build_olap)
+    monkeypatch.setattr(seed_mod, "build_olap_repository", _mock_build_olap)
+
+    db_manager = DatabaseManager(db_url)
+    async with db_manager.engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await db_manager.dispose()
+
+    ch_settings = Settings(
+        app_env="testing",
+        database_url=db_url,
+        olap_engine="clickhouse",
+        clickhouse_url="http://ch.local:8123",
+        clickhouse_database="udios_worker_test",
+        model_registry_dir=str(tmp_path / "models"),
+    )
+
+    seed_res = await seed_mod._run_cli(ch_settings, "acme-saas", "v1.0.0-ch")
+    assert seed_res.tenant_slug == "acme-saas"
+    assert len(built_repos) == 1
+    assert any("INSERT INTO kpi_fact_daily FORMAT JSONEachRow" in sql for sql in ch_calls)
+
+    worker_results = await worker_main.run_all_active_tenants(
+        settings=ch_settings,
+        lookback_days=30,
+        reference_date=date(2026, 7, 1),
+    )
+    assert len(worker_results) == 1
+    assert len(built_repos) == 2
