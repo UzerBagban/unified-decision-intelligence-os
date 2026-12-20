@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient, setApiToken } from '../api/client';
 import type {
   ApprovalRequestResponse,
@@ -329,6 +329,11 @@ function mockAllPageApis(): void {
 }
 
 describe('UDIOS 6-route SPA integration', () => {
+  beforeAll(async () => {
+    // Preload the Recharts-heavy lazy route so cold transforms don't flake findByRole timeouts.
+    await import('../pages/KpiExplorerPage');
+  }, 60_000);
+
   beforeEach(() => {
     setupAuthenticatedWorkspace();
     mockAllPageApis();
