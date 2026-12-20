@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Sequence
 from datetime import date
@@ -527,6 +528,16 @@ def _row_to_account_snapshot(row: tuple[object, ...]) -> AccountSnapshot:
     )
 
 
+def _finite_or_zero(value: object) -> float:
+    """Convert an OLAP numeric value to float, replacing None/NaN/Inf with 0.0."""
+    if value is None or isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float, str)):
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else 0.0
+    return 0.0
+
+
 class DuckDBOLAPRepository:
     """Thread-safe DuckDB implementation of :class:`OLAPRepository`."""
 
@@ -849,12 +860,12 @@ class DuckDBOLAPRepository:
                 _SQL_OVERVIEW_PRICING, (validated_tenant, end_date)
             ).fetchone()
 
-        nrr = float(kpi_row[0]) if kpi_row is not None else 0.0
-        margin_pct = float(kpi_row[1]) if kpi_row is not None else 0.0
+        nrr = _finite_or_zero(kpi_row[0]) if kpi_row is not None else 0.0
+        margin_pct = _finite_or_zero(kpi_row[1]) if kpi_row is not None else 0.0
         kpi_count = int(kpi_row[2]) if kpi_row is not None else 0
 
-        total_arr = float(acct_row[0]) if acct_row is not None else 0.0
-        esv_at_risk = float(acct_row[1]) if acct_row is not None else 0.0
+        total_arr = _finite_or_zero(acct_row[0]) if acct_row is not None else 0.0
+        esv_at_risk = _finite_or_zero(acct_row[1]) if acct_row is not None else 0.0
         total_accounts = int(acct_row[2]) if acct_row is not None else 0
         at_risk_accounts = int(acct_row[3]) if acct_row is not None else 0
 

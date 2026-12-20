@@ -90,6 +90,8 @@ class RedisCache:
             redis_url,
             encoding="utf-8",
             decode_responses=True,
+            socket_connect_timeout=2.0,
+            socket_timeout=2.0,
         )
         self._fallback = fallback if fallback is not None else InMemoryCache()
 

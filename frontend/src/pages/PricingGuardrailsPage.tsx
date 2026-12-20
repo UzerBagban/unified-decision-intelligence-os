@@ -662,7 +662,11 @@ export function PricingGuardrailsPage() {
                 type="text"
                 className="udios-input"
                 value={skuId}
-                onChange={(e) => setSkuId(e.target.value)}
+                onChange={(e) => {
+                  setSkuId(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
                 required
               />
             </div>
@@ -675,7 +679,11 @@ export function PricingGuardrailsPage() {
                 id="sim-channel"
                 className="udios-select"
                 value={channel}
-                onChange={(e) => setChannel(e.target.value)}
+                onChange={(e) => {
+                  setChannel(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
               >
                 <option value="direct">direct</option>
                 <option value="partner">partner</option>
@@ -692,7 +700,11 @@ export function PricingGuardrailsPage() {
                 id="sim-rule"
                 className="udios-select"
                 value={selectedRuleId}
-                onChange={(e) => setSelectedRuleId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedRuleId(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
               >
                 <option value="">Auto-match by channel</option>
                 {rules
@@ -716,7 +728,11 @@ export function PricingGuardrailsPage() {
                 min="0.01"
                 className="udios-input"
                 value={listPrice}
-                onChange={(e) => setListPrice(e.target.value)}
+                onChange={(e) => {
+                  setListPrice(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
                 required
               />
             </div>
@@ -732,7 +748,11 @@ export function PricingGuardrailsPage() {
                 min="0"
                 className="udios-input"
                 value={unitCost}
-                onChange={(e) => setUnitCost(e.target.value)}
+                onChange={(e) => {
+                  setUnitCost(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
                 required
               />
             </div>
@@ -749,7 +769,11 @@ export function PricingGuardrailsPage() {
                 max="100"
                 className="udios-input"
                 value={channelFeePct}
-                onChange={(e) => setChannelFeePct(e.target.value)}
+                onChange={(e) => {
+                  setChannelFeePct(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
                 required
               />
             </div>
@@ -765,7 +789,11 @@ export function PricingGuardrailsPage() {
                 min="0"
                 className="udios-input"
                 value={fulfillmentCost}
-                onChange={(e) => setFulfillmentCost(e.target.value)}
+                onChange={(e) => {
+                  setFulfillmentCost(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
                 required
               />
             </div>
@@ -782,7 +810,11 @@ export function PricingGuardrailsPage() {
                 max="100"
                 className="udios-input"
                 value={discountPct}
-                onChange={(e) => setDiscountPct(e.target.value)}
+                onChange={(e) => {
+                  setDiscountPct(e.target.value);
+                  setSimResult(null);
+                  setSimError(null);
+                }}
                 required
               />
             </div>

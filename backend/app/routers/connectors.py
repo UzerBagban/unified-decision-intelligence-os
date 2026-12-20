@@ -7,6 +7,7 @@ import csv
 import io
 import ipaddress
 import json
+import logging
 import math
 import re
 import socket
@@ -31,6 +32,7 @@ from app.schemas.api import (
 )
 
 router = APIRouter(prefix="/api/connectors", tags=["connectors"])
+logger = logging.getLogger(__name__)
 
 _SENSITIVE_KEY_MARKERS: tuple[str, ...] = (
     "secret",
@@ -38,9 +40,12 @@ _SENSITIVE_KEY_MARKERS: tuple[str, ...] = (
     "token",
     "api_key",
     "apikey",
+    "x_api_key",
+    "access_key",
     "private_key",
     "credential",
     "auth",
+    "bearer",
     "dsn",
     "connection_string",
 )
@@ -74,16 +79,18 @@ def _mask_secrets(value: Any) -> Any:
     if isinstance(value, dict):
         masked: dict[str, Any] = {}
         for key, item in value.items():
-            key_lower = str(key).lower()
-            if any(marker in key_lower for marker in _SENSITIVE_KEY_MARKERS):
+            key_norm = str(key).lower().replace("-", "_")
+            if any(marker in key_norm for marker in _SENSITIVE_KEY_MARKERS):
                 masked[key] = "***" if item not in (None, "") else item
-            elif key_lower in _REST_URL_KEYS and isinstance(item, str):
+            elif isinstance(item, str) and (key_norm in _REST_URL_KEYS or "://" in item):
                 masked[key] = _scrub_url_userinfo(item)
             else:
                 masked[key] = _mask_secrets(item)
         return masked
     if isinstance(value, list):
         return [_mask_secrets(item) for item in value]
+    if isinstance(value, str) and "://" in value:
+        return _scrub_url_userinfo(value)
     return value
 
 
@@ -94,17 +101,25 @@ def _to_connector_response(connector: ConnectorConfig) -> ConnectorResponse:
 
 
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Return True if an IP address is private, loopback, link-local, or reserved."""
+    """Return True if an IP address is non-global, private, loopback, link-local, or reserved."""
     base_check = (
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
         or ip_obj.is_reserved
         or ip_obj.is_unspecified
     )
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        return base_check or _is_disallowed_ip(ip_obj.ipv4_mapped)
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None and _is_disallowed_ip(ip_obj.ipv4_mapped):
+            return True
+        if ip_obj.sixtofour is not None and _is_disallowed_ip(ip_obj.sixtofour):
+            return True
+        if ip_obj.teredo is not None:
+            server_ip, client_ip = ip_obj.teredo
+            if _is_disallowed_ip(server_ip) or _is_disallowed_ip(client_ip):
+                return True
     return base_check
 
 
@@ -430,9 +445,10 @@ async def sync_connector(
                 await asyncio.to_thread(olap_repo.upsert_kpi_facts, facts)
                 records_processed = len(facts)
     except httpx.HTTPError as exc:
+        logger.warning("REST connector '%s' upstream fetch failed: %s", connector.id, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"REST connector upstream fetch failed: {exc}",
+            detail="REST connector upstream fetch failed.",
         ) from exc
     except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(

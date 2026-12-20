@@ -334,8 +334,12 @@ export function KpiExplorerPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isModalOpen]);
 
+  const isManualMetricOverride =
+    manualMetricChoice !== null &&
+    manualMetricChoice.anomalyId === selectedAnomalyId &&
+    inferredMetric !== metric;
   const activeAnomalyId =
-    selectedAnomalyId && !selectedTargetDate
+    selectedAnomalyId && !selectedTargetDate && !isManualMetricOverride
       ? selectedAnomalyId
       : `${metric}:${effectiveTargetDate}`;
 

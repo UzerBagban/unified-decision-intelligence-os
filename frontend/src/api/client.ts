@@ -99,8 +99,8 @@ function expectNullableString(value: unknown, field: string): string | null {
 }
 
 function expectNumber(value: unknown, field: string): number {
-  if (typeof value !== 'number' || Number.isNaN(value)) {
-    throw new ApiError(500, `Invalid API response field "${field}": expected number`);
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new ApiError(500, `Invalid API response field "${field}": expected finite number`);
   }
   return value;
 }

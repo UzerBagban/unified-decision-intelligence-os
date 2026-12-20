@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -16,6 +17,7 @@ from app.core.security import (
     create_access_token,
     get_active_settings,
     get_current_user,
+    hash_password,
     verify_password,
 )
 from app.dependencies import get_db_session
@@ -23,6 +25,8 @@ from app.models.oltp import Tenant, User
 from app.schemas.api import LoginRequest, TokenResponse, UserProfileResponse
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
+_DUMMY_PASSWORD_HASH = hash_password("__udios-timing-equalization-dummy__")
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -45,15 +49,18 @@ async def login(
     candidates = list(result.all())
 
     matched_users: list[User] = []
+    verified_any = False
     for candidate, tenant in candidates:
-        if (
-            candidate.is_active
-            and tenant.is_active
-            and await asyncio.to_thread(verify_password, payload.password, candidate.password_hash)
-        ):
-            matched_users.append(candidate)
+        if candidate.is_active and tenant.is_active:
+            verified_any = True
+            if await asyncio.to_thread(verify_password, payload.password, candidate.password_hash):
+                matched_users.append(candidate)
+
+    if not verified_any:
+        await asyncio.to_thread(verify_password, payload.password, _DUMMY_PASSWORD_HASH)
 
     if len(matched_users) > 1:
+        logger.warning("Login conflict: multiple active tenants matched login attempt")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Multiple tenants match these credentials; please specify tenant_id.",
@@ -61,6 +68,11 @@ async def login(
 
     matched_user = matched_users[0] if matched_users else None
     if matched_user is None:
+        logger.warning(
+            "Failed login attempt (tenant_filter=%s, candidate_count=%d)",
+            bool(payload.tenant_id and payload.tenant_id.strip()),
+            len(candidates),
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",

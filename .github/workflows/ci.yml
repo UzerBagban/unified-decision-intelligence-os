@@ -17,6 +17,7 @@ jobs:
   backend:
     name: Backend Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
@@ -54,6 +55,7 @@ jobs:
   frontend:
     name: Frontend Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -87,3 +89,6 @@ jobs:
 
       - name: Run build
         run: pnpm build
+
+      - name: Run dependency security audit
+        run: pnpm audit --audit-level=high
