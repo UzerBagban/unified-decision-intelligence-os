@@ -29,7 +29,7 @@ An end-to-end, multi-page **Decision Intelligence Operating System** for SaaS an
 
 ## Project Status & Verification
 
-- **Status:** Phases 1–6 implemented, hardened via adversarial review loop, and merged to `main` (commit `ab1073d`). No phase 7 scope is currently documented.
+- **Status:** Phases 1–6 implemented, hardened via adversarial review loop, and merged to `main`. GitHub Actions CI (`50665226914` on `d934b9e`) and Stage 5 live Docker Compose smoke test (PostgreSQL 16 + Redis 7, Alembic `0001`+`0002`, `workers.seed_and_train`, `/health`/`/ready`, auth/RBAC, `audit_log` immutability trigger, Redis cache, and all 6 SPA routes) passed. No phase 7 scope is currently documented.
 - **Backend (`backend/`):** FastAPI + SQLAlchemy 2.0/Alembic + DuckDB/ClickHouse OLAP + KPI/Churn/Pricing engines + Cross-Module Event Bus & workers + `/api/users` RBAC (`uv run pytest -v`, `ruff`, `mypy`, and `bandit -ll` clean).
 - **Frontend (`frontend/`):** React 19 + TypeScript 5.9 + React Router 7 + Recharts 3 6-route SPA with lazy-loaded route pages (`pnpm test --run`, `eslint`, `tsc --noEmit`, and `vite build` clean; largest production chunk 443.70 kB).
 
