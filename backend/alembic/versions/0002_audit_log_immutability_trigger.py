@@ -16,6 +16,9 @@ def upgrade() -> None:
     """Prevent UPDATE and DELETE operations on `audit_log` at the database layer."""
     dialect_name = op.get_bind().dialect.name
     if dialect_name == "postgresql":
+        # Alembic defaults alembic_version.version_num to VARCHAR(32); widen it
+        # before storing this 35-character revision identifier on PostgreSQL.
+        op.execute("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128)")
         op.execute(
             """
             CREATE OR REPLACE FUNCTION prevent_audit_log_mutation()
