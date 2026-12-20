@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, type ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
 
@@ -7,11 +7,22 @@ interface RouteErrorBoundaryState {
   hasError: boolean;
 }
 
-class RouteErrorBoundary extends Component<{ children: ReactNode }, RouteErrorBoundaryState> {
+interface RouteErrorBoundaryProps {
+  resetKey: string;
+  children: ReactNode;
+}
+
+class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
   state: RouteErrorBoundaryState = { hasError: false };
 
   static getDerivedStateFromError(): RouteErrorBoundaryState {
     return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: RouteErrorBoundaryProps): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
   }
 
   render(): ReactNode {
@@ -55,10 +66,12 @@ const SettingsPage = lazy(() =>
 
 function WorkspaceRoutes() {
   const { user, token } = useWorkspace();
+  const location = useLocation();
   const sessionKey = `${user?.tenant_id ?? 'guest'}:${user?.user_id ?? 'anon'}:${token ?? 'none'}`;
+  const boundaryResetKey = `${sessionKey}:${location.pathname}`;
 
   return (
-    <RouteErrorBoundary key={sessionKey}>
+    <RouteErrorBoundary resetKey={boundaryResetKey}>
       <Suspense fallback={<p role="status">Loading page…</p>}>
         <Routes key={sessionKey}>
           <Route path="/" element={<OverviewPage />} />

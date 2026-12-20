@@ -6,6 +6,7 @@ import math
 import threading
 from collections.abc import Sequence
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -529,11 +530,14 @@ def _row_to_account_snapshot(row: tuple[object, ...]) -> AccountSnapshot:
 
 
 def _finite_or_zero(value: object) -> float:
-    """Convert an OLAP numeric value to float, replacing None/NaN/Inf with 0.0."""
+    """Convert an OLAP numeric value to float, replacing None/NaN/Inf/invalid with 0.0."""
     if value is None or isinstance(value, bool):
         return 0.0
-    if isinstance(value, (int, float, str)):
-        parsed = float(value)
+    if isinstance(value, (int, float, Decimal, str)):
+        try:
+            parsed = float(value)
+        except (ValueError, TypeError):
+            return 0.0
         return parsed if math.isfinite(parsed) else 0.0
     return 0.0
 
