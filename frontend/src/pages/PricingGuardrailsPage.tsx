@@ -646,13 +646,7 @@ export function PricingGuardrailsPage() {
         </h2>
 
         <form onSubmit={(e) => void handleSimulate(e)}>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-              gap: '0.875rem',
-            }}
-          >
+          <div className="udios-sim-grid">
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
               <label htmlFor="sim-sku-id" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
                 SKU ID

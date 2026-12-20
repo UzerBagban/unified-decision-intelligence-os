@@ -237,7 +237,7 @@ export function OverviewPage() {
               </span>
               <TrendingUp size={18} aria-hidden="true" style={{ color: 'var(--udios-primary)' }} />
             </div>
-            <div style={{ marginTop: '0.5rem', fontSize: '1.75rem', fontWeight: 700 }}>
+            <div className="udios-kpi-value" style={{ marginTop: '0.5rem', fontSize: '1.75rem', fontWeight: 700 }}>
               {kpis.net_revenue_retention.toFixed(1)}%
             </div>
             <div style={{ marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--udios-text-muted)' }}>
@@ -293,7 +293,7 @@ export function OverviewPage() {
               </span>
               <DollarSign size={18} aria-hidden="true" style={{ color: 'var(--udios-warning-text)' }} />
             </div>
-            <div style={{ marginTop: '0.5rem', fontSize: '1.75rem', fontWeight: 700 }}>
+            <div className="udios-kpi-value" style={{ marginTop: '0.5rem', fontSize: '1.75rem', fontWeight: 700 }}>
               {formatCurrency(kpis.expected_save_value_at_risk)}
             </div>
             <div style={{ marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--udios-text-muted)' }}>
@@ -322,7 +322,7 @@ export function OverviewPage() {
               Cross-Module Incident Feed
             </h2>
           </div>
-          <span style={{ fontSize: '0.8125rem', color: 'var(--udios-text-muted)' }}>
+          <span style={{ fontSize: '0.8125rem', color: 'var(--udios-text-muted)', whiteSpace: 'nowrap' }}>
             {incidents.length} {incidents.length === 1 ? 'event' : 'events'}
           </span>
         </div>

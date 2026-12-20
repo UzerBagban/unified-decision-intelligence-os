@@ -679,7 +679,7 @@ export function KpiExplorerPage() {
           {anomalies.length > 0 ? (
             <SeverityBadge
               severity={anomalies.some((a) => a.severity === 'critical') ? 'critical' : 'warning'}
-              label={`${anomalies.length} Anomalies`}
+              label={`${anomalies.length} ${anomalies.length === 1 ? 'Anomaly' : 'Anomalies'}`}
             />
           ) : (
             <SeverityBadge severity="normal" label="Within Corridor" />
@@ -698,8 +698,8 @@ export function KpiExplorerPage() {
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={points} margin={{ top: 10, right: 20, left: 10, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="metric_date" tick={{ fontSize: 12 }} />
-                <YAxis tick={{ fontSize: 12 }} />
+                <XAxis dataKey="metric_date" tick={{ fontSize: 12 }} minTickGap={28} />
+                <YAxis tick={{ fontSize: 12 }} domain={['auto', 'auto']} width={52} />
                 <Tooltip />
                 <Legend />
                 <Line

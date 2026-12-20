@@ -115,6 +115,10 @@ body {
 .udios-sidebar {
   width: 248px;
   flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
   background-color: var(--udios-sidebar-bg);
   color: var(--udios-sidebar-text);
   display: flex;
@@ -134,7 +138,7 @@ body {
   width: 36px;
   height: 36px;
   border-radius: var(--udios-radius-md);
-  background-color: var(--udios-sidebar-active-bg);
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
   color: var(--udios-sidebar-active-text);
   display: inline-flex;
   align-items: center;
@@ -142,6 +146,7 @@ body {
   font-weight: 700;
   font-size: 0.875rem;
   letter-spacing: 0.04em;
+  box-shadow: 0 2px 6px rgba(29, 78, 216, 0.35);
 }
 
 .udios-brand__name {
@@ -196,7 +201,11 @@ body {
 }
 
 .udios-topbar {
-  background-color: var(--udios-surface);
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background-color: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--udios-border-subtle);
   padding: 0.75rem 1.5rem;
   display: flex;
@@ -443,15 +452,38 @@ body {
   background-color: var(--udios-surface-subtle);
   color: var(--udios-text-secondary);
   font-weight: 600;
-  padding: 0.75rem 1rem;
+  padding: 0.65rem 0.75rem;
   border-bottom: 1px solid var(--udios-border);
   white-space: nowrap;
 }
 
 .udios-table td {
-  padding: 0.75rem 1rem;
+  padding: 0.65rem 0.75rem;
   border-bottom: 1px solid var(--udios-border-subtle);
   color: var(--udios-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.udios-kpi-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.udios-sim-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.875rem;
+}
+
+@media (max-width: 1100px) {
+  .udios-sim-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .udios-sim-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .udios-table tbody tr:hover {
@@ -538,6 +570,9 @@ body {
   }
 
   .udios-sidebar {
+    position: static;
+    height: auto;
+    overflow-y: visible;
     width: 100%;
     padding: 0.75rem 1rem;
     gap: 0.75rem;
@@ -549,6 +584,7 @@ body {
   }
 
   .udios-topbar {
+    position: static;
     padding: 0.75rem 1rem;
   }
 
