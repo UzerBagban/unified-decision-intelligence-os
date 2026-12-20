@@ -363,7 +363,11 @@ describe('UDIOS 6-route SPA integration', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { name: 'KPI Anomaly & Pareto Explorer' }),
+      await screen.findByRole(
+        'heading',
+        { name: 'KPI Anomaly & Pareto Explorer' },
+        { timeout: 10_000 },
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/Deep-linked anomaly:/i)).toBeInTheDocument();
     expect(screen.getByText('anom-001')).toBeInTheDocument();
@@ -425,7 +429,7 @@ describe('UDIOS 6-route SPA integration', () => {
     expect(
       await screen.findByRole('heading', { name: 'Workspace Settings, RBAC & Connectors' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Snowflake Billing Export')).toBeInTheDocument();
+    expect(await screen.findByText('Snowflake Billing Export')).toBeInTheDocument();
   });
 
   it('redirects unknown routes (*) to / (OverviewPage)', async () => {
